@@ -19,7 +19,7 @@ struct Config {
   RoomFallback room_fallback = RoomFallback::COOLANT_FIXED;
   float room_sp = 22.0f, room_hyst = 0.3f;
   float pi_kp = 10.0f; uint32_t pi_ti = 1500, pi_sample = 60; float pi_db = 0.2f;
-  float pi_trim = 15.0f;                       // PI выдаёт поправку ±trim к feedforward
+  float pi_trim = 15.0f;
   float cool_sp = 55, cool_hyst = 5, cool_min = 33, cool_max = 80;
   float cool_alarm = 87, cool_alarm_clr = 75;
   bool min_always = false;
@@ -37,10 +37,9 @@ struct Config {
   float ne_dT = 3; uint32_t ne_t = 300;
   float v_closed_max = 20, v_open_min = 150, emf_min = 250; uint32_t emf_delay = 60;
   float contact_base = 8, contact_warn_x = 2.0f;
-  bool diag_required = true;                   // false = работа без ADS1115 на риск сборщика
+  bool diag_required = true;
 };
 
-// ---- Реестр аварий (чистая логика, тестируется на host) ----
 enum FaultBit : uint32_t {
   F_OVERTEMP        = 1u << 0,
   F_SENSOR_BOILER   = 1u << 1,
@@ -69,14 +68,12 @@ struct FaultReg {
 };
 inline bool heat_inhibited(uint32_t active) { return (active & HEAT_INHIBIT_BITS) != 0; }
 
-// ---- heat_permit (SAF-04) ----
 enum PermitBit : uint32_t {
   PB_FAULT = 1u<<0, PB_MAINS = 1u<<1, PB_BOILER = 1u<<2, PB_OVERTEMP = 1u<<3,
   PB_CROSS = 1u<<4, PB_FLOW = 1u<<5, PB_WELDED = 1u<<6, PB_PUMP = 1u<<7,
   PB_MODE = 1u<<8, PB_DEMAND = 1u<<9, PB_MIN_OFF = 1u<<10, PB_STARTS = 1u<<11,
   PB_HEARTBEAT = 1u<<12,
 };
-// Аварийное снятие газа обходит min_on ТОЛЬКО по этим битам.
 constexpr uint32_t SAFETY_BITS = PB_FAULT | PB_MAINS | PB_BOILER | PB_OVERTEMP | PB_CROSS |
                                  PB_FLOW | PB_WELDED | PB_PUMP | PB_MODE | PB_HEARTBEAT;
 
@@ -91,8 +88,8 @@ uint32_t permit_mask(const PermitIn& in);
 inline uint32_t permit_safety_mask(const PermitIn& in) { return permit_mask(in) & SAFETY_BITS; }
 inline bool heat_permit(const PermitIn& in) { return permit_mask(in) == 0; }
 
-// ---- PI (trim) ----
-struct PI {
+// Переименовано: Arduino определяет #define PI 3.1415...
+struct PiController {
   float kp = 10, ti = 1500, db = 0.2f, out_min = -15, out_max = 15;
   float integ = 0, out = 0; uint32_t last_ms = 0; bool sat = false;
   float step(float sp, float pv, uint32_t now_ms, bool hold);
@@ -107,7 +104,7 @@ struct RelayGuard {
   uint32_t starts[10] = {0}; uint8_t n = 0, idx = 0;
   uint8_t starts_last_hour(uint32_t now_ms) const;
   bool can_on(uint32_t now_ms, const Config& c) const;
-  bool can_off(uint32_t now_ms, const Config& c) const;   // только штатное снятие
+  bool can_off(uint32_t now_ms, const Config& c) const;
   void set(bool v, uint32_t now_ms);
 };
 

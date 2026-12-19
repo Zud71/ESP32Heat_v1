@@ -1,4 +1,0 @@
--void sensors_notify_gas(bool on) { if (on != s_gas_last) { s_gas_last = on; s_gas_toggles++; } }
-+void sensors_notify_gas(bool on) {
-+  if (on != s_gas_last) { s_gas_last = on; uint8_t v = s_gas_toggles; s_gas_toggles = (uint8_t)(v + 1); }
-+}

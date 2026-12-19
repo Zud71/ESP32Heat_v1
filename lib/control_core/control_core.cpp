@@ -22,7 +22,7 @@ uint32_t permit_mask(const PermitIn& in) {
   return m;
 }
 
-float PI::step(float sp, float pv, uint32_t now_ms, bool hold) {
+float PiController::step(float sp, float pv, uint32_t now_ms, bool hold) {
   float e = sp - pv;
   if (fabsf(e) < db) e = 0;
   float dt = last_ms ? (now_ms - last_ms) * 0.001f : 0.0f;
@@ -39,7 +39,7 @@ float PI::step(float sp, float pv, uint32_t now_ms, bool hold) {
   sat = (u > out_max) || (u < out_min);
   return out;
 }
-void PI::reset(float bump_out) {
+void PiController::reset(float bump_out) {
   integ = bump_out; out = bump_out; last_ms = 0; sat = false;
   if (integ > out_max) integ = out_max;
   if (integ < out_min) integ = out_min;

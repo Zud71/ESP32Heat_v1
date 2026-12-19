@@ -76,7 +76,7 @@ void hal_tick_100ms() {
 void hal_gas(bool on)  { digitalWrite(pins::RELAY_GAS, on ? HIGH : LOW); }
 void hal_pump(bool on) { digitalWrite(pins::RELAY_PUMP, on ? HIGH : LOW); }
 bool hal_gas_read()    { return digitalRead(pins::RELAY_GAS) == HIGH; }
-void hal_beat()        { g_beat++; g_beat_ms = millis(); }
+void hal_beat()        { uint32_t v = g_beat; g_beat = v + 1; g_beat_ms = millis(); }
 uint32_t hal_beat_age_ms() { return millis() - g_beat_ms; }
 void hal_hb_enable(bool en) { g_hb_on = en; }
 bool hal_mains_present() { return s_mains; }

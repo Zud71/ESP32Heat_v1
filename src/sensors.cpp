@@ -25,7 +25,7 @@ static volatile uint8_t s_gas_toggles = 0; static volatile bool s_gas_last = fal
 static float s_ext_room = 0; static uint32_t s_ext_room_expiry = 0; static bool s_ext_room_set = false;
 static uint8_t s_bind_rom[8] = {0}; static Role s_bind_role = Role::NONE;
 
-void sensors_notify_gas(bool on) { if (on != s_gas_last) { s_gas_last = on; s_gas_toggles++; } }
+void sensors_notify_gas(bool on) { if (on != s_gas_last) { s_gas_last = on; uint8_t v = s_gas_toggles; s_gas_toggles = (uint8_t)(v + 1); } }
 void sensors_set_room_external(float t, uint32_t ttl_s) {
   portENTER_CRITICAL(&s_mux);
   s_ext_room = t; s_ext_room_set = true; s_ext_room_expiry = millis() + ttl_s * 1000;
