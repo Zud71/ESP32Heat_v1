@@ -62,7 +62,7 @@ void test_hyst_no_chatter() {
 }
 
 void test_pi_hold_and_clamp() {
-  PI pi; pi.kp=10; pi.ti=1500; pi.db=0.2f; pi.out_min=-15; pi.out_max=15; pi.reset(0);
+  PiController pi; pi.kp=10; pi.ti=1500; pi.db=0.2f; pi.out_min=-15; pi.out_max=15; pi.reset(0);
   pi.step(22,20,1000,false);
   float i1=pi.integ;
   pi.step(22,20,2000,true);
