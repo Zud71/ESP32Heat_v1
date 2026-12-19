@@ -1,0 +1,160 @@
+#include "sensors.h"
+#include "hal.h"
+#include <Arduino.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
+#include <esp_task_wdt.h>
+#include "../lib/control_core/control_core.h"
+
+static OneWire ow_b(pins::OW_BOILER), ow_l(pins::OW_LOOP), ow_o(pins::OW_OUT);
+static DallasTemperature dt_b(&ow_b), dt_l(&ow_l), dt_o(&ow_o);
+
+struct Dev {
+  uint8_t rom[8] = {0}; Role role = Role::NONE;
+  float value = 0, prev = 0, stuck_ref = 0;
+  bool valid = false, failed = false;
+  uint32_t last_ok_ms = 0, prev_ms = 0, stuck_since = 0, err = 0, tries = 0;
+  uint8_t toggles_at_stuck = 0;
+};
+struct Bus { OneWire* ow; DallasTemperature* dt; Dev devs[4]; uint8_t n = 0; };
+static Bus buses[3] = { {&ow_b,&dt_b,{},0}, {&ow_l,&dt_l,{},0}, {&ow_o,&dt_o,{},0} };
+
+static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
+static SensorSnapshot s_snap;
+static volatile uint8_t s_gas_toggles = 0; static volatile bool s_gas_last = false;
+static float s_ext_room = 0; static uint32_t s_ext_room_expiry = 0; static bool s_ext_room_set = false;
+static uint8_t s_bind_rom[8] = {0}; static Role s_bind_role = Role::NONE;
+
+void sensors_notify_gas(bool on) { if (on != s_gas_last) { s_gas_last = on; s_gas_toggles++; } }
+void sensors_set_room_external(float t, uint32_t ttl_s) {
+  portENTER_CRITICAL(&s_mux);
+  s_ext_room = t; s_ext_room_set = true; s_ext_room_expiry = millis() + ttl_s * 1000;
+  portEXIT_CRITICAL(&s_mux);
+}
+void sensors_bind(Role role, const uint8_t rom[8]) {
+  s_bind_role = role; for (int i=0;i<8;i++) s_bind_rom[i] = rom[i];
+}
+
+static bool read_scratchpad(OneWire& ow, const uint8_t* a, float& out, bool& poweron) {
+  uint8_t sp[9];
+  if (!ow.reset()) return false;
+  ow.select(a); ow.write(0xBE);
+  for (int i=0;i<9;i++) sp[i] = ow.read();
+  if (OneWire::crc8(sp,8) != sp[8]) return false;
+  int16_t raw = (int16_t)(sp[0] | (sp[1] << 8));
+  out = raw / 16.0f;
+  poweron = (out == 85.0f && sp[2]==0x4B && sp[3]==0x46 && sp[4]==0x7F);
+  return true;
+}
+static void set_12bit(OneWire& ow, const uint8_t* a) {
+  ow.reset(); ow.select(a); ow.write(0x4E); ow.write(0x4B); ow.write(0x46); ow.write(0x7F);
+}
+static void role_limits(Role r, float& lo, float& hi, float& slew) {
+  switch (r) {
+    case Role::BOILER: case Role::SUPPLY: case Role::RETURN: lo=-10; hi=110; slew=5; break;
+    case Role::OUTDOOR: lo=-60; hi=60; slew=1; break;
+    case Role::ROOM:    lo=-30; hi=60; slew=1; break;
+    default: lo=-60; hi=110; slew=5; break;
+  }
+}
+static bool rom_eq(const uint8_t* a, const uint8_t* b) { for (int i=0;i<8;i++) if (a[i]!=b[i]) return false; return true; }
+
+static void enumerate(Bus& b, Role first, Role second) {
+  b.n = 0; b.ow->reset_search();
+  uint8_t a[8];
+  while (b.n < 4 && b.ow->search(a)) {
+    if (OneWire::crc8(a,7) != a[7]) continue;
+    Dev& d = b.devs[b.n];
+    for (int i=0;i<8;i++) d.rom[i] = a[i];
+    d.role = (b.n == 0) ? first : (b.n == 1 ? second : Role::NONE);
+    if (s_bind_role != Role::NONE && rom_eq(a, s_bind_rom)) d.role = s_bind_role;
+    set_12bit(*b.ow, d.rom);
+    b.n++;
+  }
+}
+
+void sensors_init() {
+  digitalWrite(pins::OW_PWR_EN, HIGH);
+  delay(50);
+  dt_b.begin(); dt_l.begin(); dt_o.begin();
+  dt_b.setWaitForConversion(false); dt_l.setWaitForConversion(false); dt_o.setWaitForConversion(false);
+  enumerate(buses[0], Role::BOILER, Role::NONE);
+  enumerate(buses[1], Role::SUPPLY, Role::RETURN);
+  enumerate(buses[2], Role::OUTDOOR, Role::ROOM);
+}
+
+static void publish(const SensorSnapshot& s) { portENTER_CRITICAL(&s_mux); s_snap = s; portEXIT_CRITICAL(&s_mux); }
+SensorSnapshot sensors_get() { SensorSnapshot s; portENTER_CRITICAL(&s_mux); s = s_snap; portEXIT_CRITICAL(&s_mux); return s; }
+
+static Dev* find_role(Role r) {
+  for (auto& b : buses) for (uint8_t i=0;i<b.n;i++) if (b.devs[i].role == r) return &b.devs[i];
+  return nullptr;
+}
+
+void sensors_task(void*) {
+  esp_task_wdt_add(nullptr);
+  uint32_t req_ms = 0; bool waiting = false;
+  const uint32_t period_ms = 5000;   // cfg.ow_period; синхронизировано с конфигом в P1
+  for (;;) {
+    uint32_t now = millis();
+    if (!waiting && now - req_ms >= period_ms) {
+      for (auto& b : buses) if (b.n) b.dt->requestTemperatures();
+      req_ms = now; waiting = true;
+    } else if (waiting && now - req_ms >= 800) {
+      waiting = false;
+      SensorSnapshot s;
+      for (auto& b : buses) {
+        for (uint8_t i=0;i<b.n;i++) {
+          Dev& d = b.devs[i];
+          if (d.role == Role::NONE) continue;
+          float raw = 0; bool po = false;
+          bool ok = read_scratchpad(*b.ow, d.rom, raw, po);
+          float lo, hi, slew; role_limits(d.role, lo, hi, slew);
+          bool stuck = false;
+          if (fabsf(raw - d.stuck_ref) > 0.07f) { d.stuck_ref = raw; d.stuck_since = now; d.toggles_at_stuck = s_gas_toggles; }
+          else if (d.role == Role::BOILER && (uint8_t)(s_gas_toggles - d.toggles_at_stuck) > 0 &&
+                   now - d.stuck_since > 1800000UL) stuck = true;
+          uint32_t dt = d.prev_ms ? now - d.prev_ms : 0;
+          auto v = heat::validate_sample(raw, d.prev, dt, lo, hi, slew, stuck, po, ok);
+          if (v.valid) {
+            d.value = raw; d.valid = true; d.last_ok_ms = now; d.prev = raw; d.prev_ms = now;
+            d.err = 0; d.tries = 0; d.failed = false;
+          } else {
+            d.valid = false; d.err++;
+            if (d.role == Role::BOILER && d.err >= 3) {
+              d.tries++;
+              if (d.tries >= 3) { d.failed = true; }
+              else {
+                digitalWrite(pins::OW_PWR_EN, LOW); vTaskDelay(pdMS_TO_TICKS(200));
+                digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(100));
+                sensors_init();
+              }
+            }
+          }
+        }
+      }
+      auto fill = [&](Role r, float& dst, bool& vflag) {
+        Dev* d = find_role(r);
+        if (d && d->valid && now - d->last_ok_ms <= 3 * period_ms) { dst = d->value; vflag = true; }
+      };
+      fill(Role::BOILER, s.t_boiler, s.boiler_valid);
+      fill(Role::SUPPLY, s.t_supply, s.supply_valid);
+      fill(Role::RETURN, s.t_return, s.return_valid);
+      fill(Role::OUTDOOR, s.t_out, s.out_valid);
+      fill(Role::ROOM,   s.t_room,   s.room_valid);
+      Dev* db = find_role(Role::BOILER);
+      if (db) { s.boiler_failed = db->failed; s.boiler_errors = db->err; s.boiler_age_ms = db->last_ok_ms ? now - db->last_ok_ms : now; }
+      //_EXTERNAL room (HA/BLE) как fallback
+      portENTER_CRITICAL(&s_mux);
+      bool ext_ok = s_ext_room_set && (int32_t)(now - s_ext_room_expiry) < 0;
+      float ext_v = s_ext_room;
+      portEXIT_CRITICAL(&s_mux);
+      if (!s.room_valid && ext_ok) { s.t_room = ext_v; s.room_valid = true; s.room_age_ms = 0; }
+      else if (s.room_valid) s.room_age_ms = 0;
+      s.gas_toggles = s_gas_toggles;
+      publish(s);
+    }
+    esp_task_wdt_reset();
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}

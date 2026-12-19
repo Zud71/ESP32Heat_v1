@@ -1,0 +1,48 @@
+ref,block,part,package,value,qty,required,alt,notes,source
+U1,MCU,ESP32-S3-DevKitC-1-N16R8,module,16MB/8MB,1,yes,"ESP32-S3 16/8 analog","GPIO33-37 недоступны (octal PSRAM)",LCSC/Ali
+K1,RELAY_GAS,Panasonic TQ2-5V,signal relay,5V gold bifurcated,1,yes,"TX2-5V, Omron G6K-2F-Y-5V","НЕ Songle в mV-контур; R_contact<=50 мОм",LCSC/Ali
+K1a,DRIVER_GAS,2N7002 / BSS138,SOT-23,N-MOSFET,1,yes,"AO3400, 2N7000","gate от зарядовой помпы; pull-down 10k",LCSC/Ali
+K1b,PUMP_GATE,1N4148,SOD-323,signal diode,2,yes,"1N4148WS","зарядовая помпа heartbeat",LCSC/Ali
+C1,PUMP_GATE,100nF,0805,X7R,1,yes,"100nF 50V","помпа",LCSC/Ali
+R1,PUMP_GATE,100k,0805,1%,1,yes,"","разряд помпы τ≈10 мс",LCSC/Ali
+K2,RELAY_PUMP,SRD-05VDC-SL-C,module,10A 250VAC,1,yes,"Omron G5LE-14 5V","AgSnO2; снаббер обязателен",Ali/LCSC
+R2,SNUBBER,100R,1206,1W,1,yes,"","RCснаббер насоса",LCSC/Ali
+C2,SNUBBER,100nF,X2,275VAC,1,yes,"MOV 14D471K вместо RC","X2 обязательно",LCSC/Ali
+F1,MAINS,Fuse holder + fuse,5x20,2A slow,1,yes,"","только цепь насоса/БП",LCSC/Ali
+PS1,ACDC,HLK-5M05,module,5V 5W,1,yes,"IRM-05-5, IRM-10-5","HLK-PM01 3W может проседать на SMS",Ali/LCSC
+U2,BUCK_SIM,MP1584 / LM2596,module,adj 4.0V 2A,1,yes,"XL4015","отдельный buck для SIM800",Ali
+C3,SIM_BULK,2200uF,radial,6.3V low-ESR,1,yes,"1000uF x2","рядом с VBAT SIM800",LCSC/Ali
+U3,GSM,SIM800L,module,2G,1,opt,"A7670, SIM7600 (LTE)","2А импульсы; RX level shifter",Ali
+R3,RX_SIM,1k,0805,1%,1,yes,"","делитель ESP_TX->SIM_RX",LCSC/Ali
+R4,RX_SIM,2k,0805,1%,1,yes,"","делитель ESP_TX->SIM_RX",LCSC/Ali
+U4,ADC,ADS1115,module,16bit I2C,1,yes,"ADS1015 (12bit) не рекомендуется","PGA ±0.256В; вход >=1МОм",Ali/LCSC
+U5,ISOLATOR,ADuM1250,SOIC,I2C isolator,1,yes,"ADuM1251","изоляция I2C",LCSC/Ali
+U6,ISO_POWER,B0505S-1W,module,5V->5V isolated,1,yes,"B0505LS-1W","питание изолированной стороны",Ali/LCSC
+R5,ADC_IN,10k,0805,1%,2,yes,"","серия на дифф. вход",LCSC/Ali
+C4,ADC_IN,100nF,0805,X7R,1,yes,"","дифф. фильтр",LCSC/Ali
+D1,ADC_CLAMP,BAV199,SOT-23,dual diode,2,yes,"BAT54S","клампы на изолир. rails",LCSC/Ali
+U7,RTC,DS3231 (ZS-042),module,I2C,1,yes,"DS3231M","убрать зарядный диод/резистор при CR2032",Ali
+BT1,RTC,CR2032 + holder,coin,3V,1,yes,"LIR2032 только с зарядкой","не заряжать CR2032",Ali
+T1..T4,TEMP,DS18B20,TO-92/probe,12bit,4,yes,"герметичный зонд для улицы","3-проводное; клоны отбраковывать",Ali/LCSC
+R6,OW_PULLUP,4.7k,0805,1%,3,yes,"2.2k для длинных линий","по одному на шину",LCSC/Ali
+U8,SD,MicroSD slot 3.3V,module,SPI,1,opt,"модуль с 74LVC125","5В Arduino-shield только <=4МГц",Ali
+SD1,SD,MicroSD card,TF,4-32GB FAT32,1,opt,"","без карты статистика не ведётся",Ali
+U9,BAT_CHG,TP4066,module,1A Li-ion,1,opt,"TP4056 с защитой","от сетевой шины 5В",Ali
+BT2,BATTERY,18650 + holder,cell,3.7V >=2000mAh,1,opt,"LiPo с защитой","cutoff 3.4В",Ali
+U10,BAT_3V3,HT7333 / MCP1702,TO-92/LDO,3.3V,1,opt,"ME6211","на батарее Wi-Fi/BLE off",LCSC/Ali
+D2,ORING,SS34,SMA,3A 40V,2,yes,"1N5819","детект сети до диода",LCSC/Ali
+R7,MAINS_SENSE,100k,0805,1%,1,yes,"","делитель 5В->ADC",LCSC/Ali
+R8,MAINS_SENSE,100k,0805,1%,1,yes,"","делитель 5В->ADC",LCSC/Ali
+R9,VBAT_SENSE,100k,0805,1%,1,yes,"","делитель VBAT->ADC",LCSC/Ali
+R10,VBAT_SENSE,100k,0805,1%,1,yes,"","делитель VBAT->ADC",LCSC/Ali
+BZ1,BUZZER,passive buzzer + MMBT3904,THT/SOT-23,3.3V,1,yes,"active buzzer (без тонов)","LEDC только для звука",Ali/LCSC
+LED1,LED,WS2812B,module,5V,1,opt,"board LED GPIO38/48","индикация режимов",Ali
+SW1,BUTTON,tact switch,6x6,NO,1,yes,"","GPIO0 pull-up; >=10с factory reset",Ali
+U11,WDT_EXT,STWD100, SOT-23-5,1.6s,1,opt,"TPL5010, MAX6371, ATtiny85","WDI от safety; WDO->EN+gate",LCSC/Ali
+D3,OW_OUT,SM712,SOT-23,TVS,1,opt,"SMBJ6.5CA","защита уличной шины",LCSC/Ali
+GDT1,OW_OUT,gas discharge tube,2-electrode,90V,1,opt,"","грозовая защита",LCSC/Ali
+J1,MAINS,KF301-2P,5.08mm,250V 6A,2,yes,"","сеть/насос",Ali
+J2,MV,KF301-2P,5.08mm,250V 6A,1,yes,"","клеммы термостата котла, короткие провода >=0.5мм2",Ali
+J3,TEMP,KF301-3P,5.08mm,,3,yes,"","датчики",Ali
+ENC1,ENCLOSURE,DIN plastic box,ABS,IP20,1,yes,"","электроника вне горячей зоны; электролиты 105C",Ali
+CT1,RESERVE,SCT-013-000,clamp,100A,1,no,"ACS712","резерв: не устанавливать",Ali

@@ -1,0 +1,65 @@
+#pragma once
+// GENERATED — DO NOT EDIT
+#include "control_core.h"
+#include "core_cfg_map.h"
+namespace heat { namespace cfgcheck {
+static_assert(HEAT_CFG_VERSION == 1, "cfg version");
+static_assert((uint8_t)Config{}.mode == 0, "schema drift: ctrl.mode");
+static_assert((uint8_t)Config{}.source == 0, "schema drift: ctrl.source");
+static_assert(Config{}.room_sp == 22.0f, "schema drift: room.setpoint");
+static_assert(Config{}.room_hyst == 0.3f, "schema drift: room.hyst");
+static_assert(Config{}.pi_kp == 10.0f, "schema drift: room.pi.kp");
+static_assert(Config{}.pi_ti == 1500, "schema drift: room.pi.ti");
+static_assert(Config{}.pi_sample == 60, "schema drift: room.pi.sample");
+static_assert(Config{}.pi_db == 0.2f, "schema drift: room.pi.deadband");
+static_assert(Config{}.pi_trim == 15.0f, "schema drift: room.pi.trim");
+static_assert((uint8_t)Config{}.room_fallback == 0, "schema drift: room.fallback");
+static_assert(Config{}.cool_sp == 55.0f, "schema drift: cool.setpoint");
+static_assert(Config{}.cool_hyst == 5.0f, "schema drift: cool.hyst");
+static_assert(Config{}.cool_min == 33.0f, "schema drift: cool.min");
+static_assert(Config{}.cool_max == 80.0f, "schema drift: cool.max");
+static_assert(Config{}.cool_alarm == 87.0f, "schema drift: cool.alarm");
+static_assert(Config{}.cool_alarm_clr == 75.0f, "schema drift: cool.alarm_clear");
+static_assert(Config{}.min_always == false, "schema drift: cool.min_maintain_always");
+static_assert((uint8_t)Config{}.inner == 0, "schema drift: inner.mode");
+static_assert(Config{}.inner_period == 1200, "schema drift: inner.period");
+static_assert(Config{}.min_on == 300, "schema drift: relay.min_on");
+static_assert(Config{}.min_off == 300, "schema drift: relay.min_off");
+static_assert(Config{}.max_starts_h == 6, "schema drift: relay.max_starts_h");
+static_assert(Config{}.pump_lead == 60, "schema drift: pump.lead");
+static_assert(Config{}.pump_lag == 300, "schema drift: pump.lag");
+static_assert(Config{}.pump_ex_s == 30, "schema drift: pump.exercise_s");
+static_assert(Config{}.pump_ex_d == 7, "schema drift: pump.exercise_d");
+static_assert(Config{}.wx_en == true, "schema drift: weather.enabled");
+static_assert(Config{}.wx_base == 33.0f, "schema drift: weather.base");
+static_assert(Config{}.wx_k == 1.0f, "schema drift: weather.k");
+static_assert(Config{}.wx_ref == 0.0f, "schema drift: weather.ref");
+static_assert(Config{}.wx_tau == 1800, "schema drift: weather.tau");
+static_assert(Config{}.wx_stale == 3600, "schema drift: weather.stale");
+static_assert(Config{}.wx_sp_hyst == 2.0f, "schema drift: weather.sp_hyst");
+static_assert(Config{}.frost_en == true, "schema drift: frost.enabled");
+static_assert(Config{}.frost_on == 5.0f, "schema drift: frost.on");
+static_assert(Config{}.frost_hyst == 2.0f, "schema drift: frost.hyst");
+static_assert(Config{}.frost_target == 45.0f, "schema drift: frost.target");
+static_assert(Config{}.ow_period == 5, "schema drift: sensor.ow_period");
+static_assert(Config{}.ow_retry == 3, "schema drift: sensor.ow_retry");
+static_assert(Config{}.boiler_fail_tries == 3, "schema drift: sensor.boiler_fail_tries");
+static_assert(Config{}.stuck_timeout == 1800, "schema drift: sensor.stuck_timeout");
+static_assert(Config{}.stale_room == 900, "schema drift: sensor.stale_room");
+static_assert(Config{}.cross_dT == 15.0f, "schema drift: cross.delta");
+static_assert(Config{}.cross_delay == 120, "schema drift: cross.delay");
+static_assert(Config{}.flow_dt_low == 2.0f, "schema drift: flow.dt_low");
+static_assert(Config{}.flow_dt_high == 30.0f, "schema drift: flow.dt_high");
+static_assert(Config{}.flow_rate == 3.0f, "schema drift: flow.rate");
+static_assert(Config{}.settle_pump == 300, "schema drift: flow.settle_pump");
+static_assert(Config{}.settle_burn == 180, "schema drift: flow.settle_burn");
+static_assert(Config{}.ne_dT == 3.0f, "schema drift: diag.ne_dT");
+static_assert(Config{}.ne_t == 300, "schema drift: diag.ne_t");
+static_assert(Config{}.v_closed_max == 20.0f, "schema drift: diag.v_closed_max");
+static_assert(Config{}.v_open_min == 150.0f, "schema drift: diag.v_open_min");
+static_assert(Config{}.emf_min == 250.0f, "schema drift: diag.emf_flame_min");
+static_assert(Config{}.emf_delay == 60, "schema drift: diag.emf_delay");
+static_assert(Config{}.contact_base == 8.0f, "schema drift: diag.contact_base");
+static_assert(Config{}.contact_warn_x == 2.0f, "schema drift: diag.contact_warn_x");
+static_assert(Config{}.diag_required == true, "schema drift: diag.required");
+}} // namespace heat::cfgcheck

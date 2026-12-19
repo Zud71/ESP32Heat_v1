@@ -1,0 +1,37 @@
+code,severity,latch,action,trigger,clear_condition,notify,buzzer,priority
+E_SENSOR_BOILER,CRIT,yes,STOP_GAS,"CRC/обрыв/диапазон/stuck/power-on сигнатура основного датчика; 3 попытки recovery не помогли","датчик валиден + локальный ACK",sms+ha,continuous,1
+E_BOILER_OVERTEMP,CRIT,yes,STOP_GAS,"T_boiler >= cool.alarm","T_boiler < cool.alarm_clear + локальный ACK",sms+ha,continuous,1
+E_CROSSCHECK,CRIT,yes,STOP_GAS,"T_supply - T_boiler > cross.delta дольше cross.delay","устранено + локальный ACK",sms+ha,continuous,1
+E_NO_FLOW,CRIT,yes,STOP_GAS_PUMP_OFF,"dT > flow.dt_high или rate > flow.rate при burn >= flow.settle_burn","устранено + локальный ACK",sms+ha,continuous,1
+E_NO_CIRCULATION,FAULT,yes,STOP_GAS,"pump >= flow.settle_pump и burn >= flow.settle_burn и dT < flow.dt_low","устранено + локальный ACK",sms+ha,continuous,1
+E_RELAY_NO_EFFECT,FAULT,yes,STOP_GAS,"запрос тепла diag.ne_t с; dT_supply < diag.ne_dT","устранено + локальный ACK",sms+ha,continuous,1
+E_RELAY_WELDED,CRIT,yes,STOP_GAS,"команда OPEN; но V_contact указывает на ток","сервис + локальный ACK",sms+ha,continuous,1
+E_HEARTBEAT_LOST,CRIT,yes,STOP_GAS,"safety_monitor не видит обновления control > 500 мс","перезагрузка + SELFTEST ok",ha,continuous,1
+E_BOILER_UNDERTEMP,INFO,no,LOG,"T_boiler < 5 при режиме нагрева","T_boiler > 10",ha,none,4
+E_NO_FLAME,WARN,no,INHIBIT_HEAT,"ЭДС < diag.emf_flame_min дольше diag.emf_delay при запросе тепла","ЭДС восстановлена",sms+ha,short,2
+E_CONTACT_DEGRADED,WARN,no,LOG,"V_closed > diag.contact_base * diag.contact_warn_x","V_closed в норме 10 мин",ha,short,3
+E_MAINS_LOST,CRIT,no,STOP_GAS_HW,"MAIN Present=0 дольше 2 с","restore + SELFTEST ok",sms,short,1
+E_BATTERY_LOW,WARN,no,LOG,"VBAT < 3.4 В","VBAT > 3.6 В",sms,short,2
+E_ROOM_ALL_LOST,FAULT,no,FALLBACK,"все ROOM датчики stale/invalid",">=1 ROOM валиден",ha,short,2
+E_SENSOR_AUX,WARN,no,DEGRADE,"SUPPLY/RETURN/OUTDOOR невалиден","датчик валиден",ha,none,3
+E_RETURN_LOW,WARN,no,LOG,"return_warn_en и T_return < cool.return_warn 10 мин","T_return > warn+2",ha,none,3
+E_SD_ABSENT,INFO,no,STATS_OFF,"карта не обнаружена","карта смонтирована",ha,none,4
+E_SD_FAIL,WARN,no,STATS_OFF,"mount/write/flush ошибка","успешный mount",ha,none,3
+E_SD_FULL,WARN,no,LOG,"свободно < 5 МБ","свободно > 20 МБ",ha,none,3
+E_WIFI_LOST,INFO,no,LOCAL_ONLY,"STA disconnect > 60 с","STA connected",none,none,4
+E_MQTT_LOST,WARN,no,LOCAL_SETPOINT,"MQTT disconnect > mqtt.stale","MQTT connected",ha,none,3
+E_TIME_INVALID,WARN,no,SCHED_OFF,"RTC/NTP невалидны","время синхронизировано",ha,none,3
+E_CONFIG_CORRUPT,FAULT,no,DEFAULTS,"обе копии NVS A/B невалидны","импорт/настройка",sms+ha,short,2
+E_OTA_FAIL,WARN,no,ROLLBACK,"Update.end/загрузка/миграция не удались","повтор OTA",ha,short,3
+E_OTA_SIG,WARN,no,REJECT,"SHA-256/ECDSA не совпали","повтор с валидным образом",ha,short,3
+E_WDT_RESET,WARN,no,LOG,"reset reason = TWDT/RTC WDT","авто",ha,none,3
+E_BROWNOUT,WARN,no,LOG,"reset reason = brownout","авто",ha,none,3
+E_INT_TEMP_HIGH,WARN,no,LOG,"внутренняя T ESP > 75 C","T < 70 C",ha,short,3
+E_HEAP_LOW,WARN,no,LOG,"internal free heap < 60 КБ 5 мин","heap > 80 КБ",ha,none,3
+E_MODEM_FAIL,WARN,no,QUEUE_SMS,"AT нет ответа 3 попытки","модем зарегистрирован",ha,none,3
+E_SIM_PIN,WARN,no,QUEUE_SMS,"SIM требует PIN","PIN принят",ha,none,3
+E_SMS_RATE,INFO,no,DROP,"превышен gsm.rate_min/rate_hour","окно сброшено",none,none,4
+E_MAINT_TIMEOUT,INFO,no,EXIT_MAINT,"MAINT > 30 мин","авто",ha,none,4
+E_PUMP_CURRENT,WARN,no,LOG,"резерв: ток насоса вне диапазона","резерв",ha,none,3
+E_DIAG_ABSENT,FAULT,no,INHIBIT_HEAT,"ADS1115 недоступен при diag.required=true","ADC восстановлен",ha,short,2
+E_SAFETY_MISMATCH,CRIT,yes,STOP_GAS,"safety_monitor обнаружил замкнутое реле при снятом permit","перезагрузка + SELFTEST ok",sms+ha,continuous,1
