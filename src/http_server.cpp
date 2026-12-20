@@ -484,6 +484,118 @@ static void h_root(AsyncWebServerRequest* req) {
   req->send(200, "text/html; charset=utf-8", html);
 }
 
+static const char* mode_name(heat::Mode m) {
+  switch (m) {
+    case heat::Mode::AUTO:   return "AUTO";
+    case heat::Mode::MANUAL: return "MANUAL";
+    case heat::Mode::OFF:    return "OFF";
+    case heat::Mode::SUMMER: return "SUMMER";
+    case heat::Mode::MAINT:  return "MAINT";
+    default: return "AUTO";
+  }
+}
+
+static bool mode_from_name(const char* s, heat::Mode& out) {
+  if (strcmp(s, "AUTO") == 0)   { out = heat::Mode::AUTO;   return true; }
+  if (strcmp(s, "MANUAL") == 0) { out = heat::Mode::MANUAL; return true; }
+  if (strcmp(s, "OFF") == 0)    { out = heat::Mode::OFF;    return true; }
+  if (strcmp(s, "SUMMER") == 0) { out = heat::Mode::SUMMER; return true; }
+  return false;   // MAINT через HTTP запрещён (SAF-10: только локально)
+}
+
+static void h_control_get(AsyncWebServerRequest* req) {
+  if (!auth(req, false)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  StateSnapshot s = state_get();
+  JsonDocument doc;
+  doc["mode"] = mode_name(s.mode);
+  doc["room_setpoint"] = s.room_setpoint;
+  doc["cool_setpoint"] = s.cool_setpoint;
+  doc["cool_target"] = s.cool_target;
+  doc["fsm"] = (uint8_t)s.fsm;
+  doc["gas"] = s.gas;
+  doc["pump"] = s.pump;
+  doc["permit"] = s.permit;
+  doc["permit_mask"] = s.permit_mask;
+  doc["override_active"] = s.override_active;
+  doc["override_left_s"] = s.override_left_s;
+  doc["maint_left_s"] = s.maint_left_s;
+  JsonArray f = doc["faults"].to<JsonArray>();
+  for (uint8_t b = 0; b < 32; b++) {
+    uint32_t bit = 1u << b;
+    if (s.faults & bit) f.add(fault_name(bit));
+  }
+  send_doc(req, doc);
+}
+
+static void h_control_put(AsyncWebServerRequest* req, JsonVariant& json) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  JsonObject o = json.as<JsonObject>();
+  heat::ControlCommand cmd;
+  cmd.type = heat::CmdType::SET;
+
+  if (o["mode"].is<const char*>()) {
+    const char* mn = o["mode"];
+    if (strcmp(mn, "MAINT") == 0) {
+      send_err(req, 403, "E_LOCAL_ONLY", "MAINT доступен только локально"); return;
+    }
+    heat::Mode m;
+    if (!mode_from_name(mn, m)) { send_err(req, 400, "E_BAD", "unknown mode"); return; }
+    cmd.ov.has_mode = true; cmd.ov.mode = m;
+  }
+  if (o["room_setpoint"].is<float>()) {
+    float v = o["room_setpoint"].as<float>();
+    if (v < 5.0f || v > 30.0f) { send_err(req, 400, "E_BAD", "room_setpoint 5..30"); return; }
+    cmd.ov.has_room_sp = true; cmd.ov.room_sp = v;
+  }
+  if (o["cool_setpoint"].is<float>()) {
+    float v = o["cool_setpoint"].as<float>();
+    if (v < 33.0f || v > 85.0f) { send_err(req, 400, "E_BAD", "cool_setpoint 33..85"); return; }
+    cmd.ov.has_cool_sp = true; cmd.ov.cool_sp = v;
+  }
+  if (o["ttl_s"].is<int>()) {
+    int t = o["ttl_s"].as<int>();
+    if (t < 0 || t > 86400) { send_err(req, 400, "E_BAD", "ttl_s 0..86400"); return; }
+    cmd.ttl_ms = (uint32_t)t * 1000UL;
+  }
+  if (!cmd.ov.has_mode && !cmd.ov.has_room_sp && !cmd.ov.has_cool_sp) {
+    send_err(req, 400, "E_BAD", "nothing to set"); return;
+  }
+  control_enqueue(cmd);
+  req->send(202, "application/json", "{\"accepted\":true}");
+}
+
+static void h_control_stop(AsyncWebServerRequest* req) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  heat::ControlCommand cmd;
+  cmd.type = heat::CmdType::STOP;
+  control_enqueue(cmd);
+  Serial.println("[CTRL] STOP: газ гасится немедленно");
+  req->send(202, "application/json", "{\"accepted\":true,\"mode\":\"OFF\"}");
+}
+
+static void h_control_ack(AsyncWebServerRequest* req) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  uint32_t cleared = faults_ack();
+  StateSnapshot s = state_get();
+  JsonDocument doc;
+  JsonArray c = doc["cleared"].to<JsonArray>();
+  JsonArray r = doc["remaining"].to<JsonArray>();
+  for (uint8_t b = 0; b < 32; b++) {
+    uint32_t bit = 1u << b;
+    if (cleared & bit) c.add(fault_name(bit));
+    if (s.faults & bit) r.add(fault_name(bit));
+  }
+  send_doc(req, doc);
+}
+
+static void h_control_clear(AsyncWebServerRequest* req) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  heat::ControlCommand cmd;
+  cmd.type = heat::CmdType::CLEAR;
+  control_enqueue(cmd);
+  req->send(202, "application/json", "{\"accepted\":true}");
+}
+
 void http_init() {
   ensure_admin();
   s_ws.onEvent(on_ws_event);
@@ -501,6 +613,10 @@ void http_init() {
   wput->setMethod(HTTP_PUT);
   s_srv.addHandler(wput);
 
+  auto* cput = new AsyncCallbackJsonWebHandler("/api/v1/control", h_control_put);
+  cput->setMethod(HTTP_PUT);
+  s_srv.addHandler(cput);
+
   s_srv.on("/api/v1/auth/logout", HTTP_POST, h_logout);
   s_srv.on("/api/v1/state", HTTP_GET, h_state);
   s_srv.on("/api/v1/system/info", HTTP_GET, h_info);
@@ -510,6 +626,10 @@ void http_init() {
   s_srv.on("/api/v1/net/wifi", HTTP_GET, h_wifi_get);
   s_srv.on("/api/v1/net/wifi/scan", HTTP_POST, h_scan_post);
   s_srv.on("/api/v1/net/wifi/scan", HTTP_GET, h_scan_get);
+  s_srv.on("/api/v1/control", HTTP_GET, h_control_get);
+  s_srv.on("/api/v1/control/stop", HTTP_POST, h_control_stop);
+  s_srv.on("/api/v1/control/ack", HTTP_POST, h_control_ack);
+  s_srv.on("/api/v1/control/override/clear", HTTP_POST, h_control_clear);
   s_srv.on("/", HTTP_GET, h_root);
 
   s_srv.onNotFound([](AsyncWebServerRequest* req) {

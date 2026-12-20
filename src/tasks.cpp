@@ -134,7 +134,6 @@ static heat::ControlIn make_input(const SensorSnapshot& ss, const DiagSnapshot& 
   in.heartbeat_alive = hal_beat_age_ms() < 500;
   return in;
 }
-
 void control_task(void*) {
   esp_task_wdt_add(nullptr);
   uint8_t tick = 0;
@@ -146,14 +145,17 @@ void control_task(void*) {
     if (++tick >= 10) {
       tick = 0;
 
-      // 1) принять команду из очереди (из /control, HA, SMS в будущем)
+      // 1) принять команду из очереди (/control, позже HA и SMS)
       {
         heat::ControlCommand cmd;
         portENTER_CRITICAL(&cmd_mux);
         cmd = s_pending_cmd;
         s_pending_cmd.type = heat::CmdType::NONE;
         portEXIT_CRITICAL(&cmd_mux);
-        if (cmd.type != heat::CmdType::NONE) s_override = heat::apply_command(s_override, cmd, now);
+        if (cmd.type != heat::CmdType::NONE) {
+          if (cmd.type == heat::CmdType::STOP) s_ctrl.force_off(now);
+          s_override = heat::apply_command(s_override, cmd, now);
+        }
       }
       // 2) истёкший оверрайд снимаем
       if (s_override.expired(now)) s_override = heat::Override{};

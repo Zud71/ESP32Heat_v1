@@ -16,19 +16,15 @@ struct Override {
   }
 };
 
-enum class CmdType : uint8_t { NONE, SET, CLEAR };
+enum class CmdType : uint8_t { NONE, SET, CLEAR, STOP };
 
 struct ControlCommand {
   CmdType type = CmdType::NONE;
-  Override ov;        // для SET: какие поля заданы
-  uint32_t ttl_ms = 0; // для SET: 0 = бессрочно
+  Override ov;         // для SET: какие поля заданы
+  uint32_t ttl_ms = 0; // 0 = бессрочно
 };
 
-// Применяет команду к текущему оверрайду, возвращает новое состояние.
 Override apply_command(const Override& cur, const ControlCommand& cmd, uint32_t now_ms);
-
-// Накладывает активный оверрайд на копию конфига.
-// Поля, которые в оверрайде не заданы, НЕ трогает.
 void apply_override(Config& eff, const Override& ov);
 
 } // namespace heat

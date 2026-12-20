@@ -177,6 +177,16 @@ void Controller::external_gas_off(uint32_t now_ms) {
   fr_.latch(F_SAFETY_MISMATCH);
 }
 
+void Controller::force_off(uint32_t now_ms) {
+  if (guard_.on) {
+    guard_.set(false, now_ms);   // ставит last_off_ms -> min_off соблюдается при рестарте
+    gas_on_ms_ = 0;
+  }
+  ne_armed_ = false;
+  mode_ = Mode::OFF;
+  cfg_mode_seen_ = Mode::OFF;
+}
+
 uint32_t Controller::ack(const Config& c, const ControlIn& in) {
   uint32_t clearable = 0;
   if (in.boiler_valid && in.t_boiler < c.cool_alarm_clr) clearable |= F_OVERTEMP;

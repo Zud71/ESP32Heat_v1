@@ -132,7 +132,6 @@ ValidationResult validate_sample(float raw, float prev, uint32_t dt_ms, float lo
 bool cfg_validate(const Config& c);
 float weather_ff(const Config& c, float t_out, bool out_valid);
 
-// ---------------- SIL-контур: один и тот же код для прошивки и симулятора ----------------
 struct ControlIn {
   uint32_t now_ms = 0;
   bool mains = true;
@@ -163,6 +162,10 @@ public:
   uint32_t ack(const Config& c, const ControlIn& in);
   void latch(uint32_t bits) { fr_.latch(bits); }
   void external_gas_off(uint32_t now_ms);
+  // Ручной/аварийный STOP: гасит газ НЕМЕДЛЕННО, обходя min_on.
+  // Асимметрия намеренна: принудительное выключение безопасно для ресурса клапана.
+  // Аварийный бит НЕ ставится — это осознанная команда, а не отказ.
+  void force_off(uint32_t now_ms);
   uint32_t faults() const { return fr_.active(); }
   bool gas_on() const { return guard_.on; }
   void set_mode(Mode m) { mode_ = m; cfg_mode_seen_ = m; }
