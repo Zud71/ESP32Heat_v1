@@ -52,6 +52,7 @@ bool hyst_heat(bool cur_on, float t, float target, float hyst) {
 }
 
 uint8_t RelayGuard::starts_last_hour(uint32_t now_ms) const {
+  // Скользящее окно (now - 3600000, now]: пуск ровно часовой давности НЕ учитывается.
   uint8_t cnt = 0;
   for (uint8_t i = 0; i < n; i++) {
     int32_t age = (int32_t)(now_ms - starts[i]);
@@ -110,7 +111,6 @@ FsmState Fsm::step(const FsmIn& in, const Config& c, uint32_t now_ms) {
       if (in_state >= c.pump_lag * 1000) go(FsmState::STANDBY);
       break;
     case FsmState::FROST:
-      // Выход только по снятию условия мороза или аварии; спрос внутри FROST рулит газом через guard.
       if (!in.frost || !in.safety_ok) go(FsmState::PUMP_LAG);
       break;
     default: break;
@@ -152,4 +152,198 @@ float weather_ff(const Config& c, float t_out, bool out_valid) {
   return v;
 }
 
+// ---------------- Controller ----------------
+static const uint32_t MAINT_TIMEOUT_MS = 1800000UL;
+
+void Controller::begin(const Config& c, uint32_t now_ms) {
+  pi_.kp = c.pi_kp; pi_.ti = c.pi_ti; pi_.db = c.pi_db;
+  pi_.out_min = -c.pi_trim; pi_.out_max = c.pi_trim;
+  pi_.reset(0);
+  guard_ = RelayGuard{};
+  fsm_ = Fsm{};
+  fr_ = FaultReg{};
+  mode_ = c.mode; cfg_mode_seen_ = c.mode;
+  gas_on_ms_ = pump_on_ms_ = maint_since_ = 0;
+  cross_since_ = flow_since_ = noflame_since_ = 0;
+  rate_ms_ = pi_last_ = 0; acc_ms_ = now_ms;
+  last_ex_ = now_ms;
+  rate_prev_ = 0; ne_ref_ = 0; ne_armed_ = false; pump_prev_ = false;
+  last_target_ = c.cool_sp;
+  cfg_dirty_ = false;
+}
+
+void Controller::external_gas_off(uint32_t now_ms) {
+  if (guard_.on) { guard_.set(false, now_ms); gas_on_ms_ = 0; }
+  fr_.latch(F_SAFETY_MISMATCH);
+}
+
+uint32_t Controller::ack(const Config& c, const ControlIn& in) {
+  uint32_t clearable = 0;
+  if (in.boiler_valid && in.t_boiler < c.cool_alarm_clr) clearable |= F_OVERTEMP;
+  if (in.boiler_valid && !in.boiler_failed)              clearable |= F_SENSOR_BOILER;
+  if (!(in.supply_valid && in.boiler_valid && in.t_supply - in.t_boiler > c.cross_dT)) clearable |= F_CROSSCHECK;
+  if (!(in.supply_valid && in.return_valid && in.t_supply - in.t_return > c.flow_dt_high)) clearable |= F_NO_FLOW;
+  if (in.boiler_valid && (!in.diag_available || !in.diag_welded)) clearable |= F_RELAY_WELDED | F_RELAY_NO_EFFECT;
+  return fr_.ack(clearable);
+}
+
+ControlOut Controller::step(const Config& c, const ControlIn& in) {
+  const uint32_t now = in.now_ms;
+
+  if (c.mode != cfg_mode_seen_) { mode_ = c.mode; cfg_mode_seen_ = c.mode; }
+
+  // --- аварии ---
+  fr_.set_live(F_ROOM_ALL_LOST, c.source == Source::ROOM && !in.room_valid);
+  fr_.set_live(F_DIAG_ABSENT, c.diag_required && !in.diag_available);
+  fr_.set_live(F_CONTACT_DEGRADED, in.diag_available && in.diag_degraded);
+
+  if (guard_.on && in.diag_available && !in.diag_flame) {
+    if (!noflame_since_) noflame_since_ = now;
+    fr_.set_live(F_NO_FLAME, now - noflame_since_ >= c.emf_delay * 1000);
+  } else { noflame_since_ = 0; fr_.set_live(F_NO_FLAME, false); }
+
+  if (in.boiler_valid && in.t_boiler >= c.cool_alarm) fr_.latch(F_OVERTEMP);
+  if (in.boiler_failed) fr_.latch(F_SENSOR_BOILER);
+  if (in.diag_available && in.diag_welded) fr_.latch(F_RELAY_WELDED);
+  if (!in.heartbeat_alive) fr_.latch(F_HEARTBEAT);
+
+  if (in.boiler_valid && in.supply_valid && in.t_supply - in.t_boiler > c.cross_dT) {
+    if (!cross_since_) cross_since_ = now;
+    if (now - cross_since_ >= c.cross_delay * 1000) fr_.latch(F_CROSSCHECK);
+  } else cross_since_ = 0;
+
+  bool settled = pump_on_ms_ && (now - pump_on_ms_ >= c.settle_pump * 1000) &&
+                 gas_on_ms_  && (now - gas_on_ms_  >= c.settle_burn * 1000);
+  if (settled && in.supply_valid && in.return_valid) {
+    float dT = in.t_supply - in.t_return;
+    float rate = 0;
+    if (rate_ms_ && now > rate_ms_) rate = (in.t_supply - rate_prev_) / ((now - rate_ms_) / 60000.0f);
+    bool bad = (dT > c.flow_dt_high) || (rate > c.flow_rate) || (dT < c.flow_dt_low);
+    if (bad) {
+      if (!flow_since_) flow_since_ = now;
+      if (now - flow_since_ >= 30000) fr_.latch(F_NO_FLOW);
+    } else flow_since_ = 0;
+  } else flow_since_ = 0;
+  rate_prev_ = in.t_supply; rate_ms_ = now;
+
+  if (guard_.on) {
+    if (!ne_armed_) { ne_armed_ = true; ne_ref_ = in.t_boiler; }
+    if (gas_on_ms_ && now - gas_on_ms_ >= c.ne_t * 1000 && in.boiler_valid &&
+        (in.t_boiler - ne_ref_) < c.ne_dT) fr_.latch(F_RELAY_NO_EFFECT);
+  } else ne_armed_ = false;
+
+  uint32_t fact = fr_.active();
+  bool inhibit = heat_inhibited(fact);
+
+  // --- таймаут обслуживания ---
+  if (mode_ == Mode::MAINT) {
+    if (!maint_since_) maint_since_ = now;
+    if (now - maint_since_ >= MAINT_TIMEOUT_MS) {
+      mode_ = Mode::AUTO; cfg_mode_seen_ = Mode::AUTO;
+      maint_since_ = 0; cfg_dirty_ = true;
+    }
+  } else maint_since_ = 0;
+
+  // --- уставка ---
+  bool frost = c.frost_en && ((in.room_valid && in.t_room < c.frost_on) ||
+                              (!in.room_valid && in.supply_valid && in.t_supply < 10.0f));
+  float ff = weather_ff(c, in.t_out, in.out_valid);
+  float target = last_target_;
+
+  if (c.source == Source::ROOM && in.room_valid) {
+    if (now - pi_last_ >= c.pi_sample * 1000) {
+      pi_last_ = now;
+      pi_.step(c.room_sp, in.t_room, now, inhibit);
+    }
+    target = ff + pi_.out;
+  } else if (c.source == Source::ROOM && !in.room_valid) {
+    switch (c.room_fallback) {
+      case RoomFallback::COOLANT_FIXED: target = c.cool_sp; break;
+      case RoomFallback::STOP:          target = c.cool_min; break;
+      case RoomFallback::LAST:          target = last_target_; break;
+    }
+  } else target = c.cool_sp;
+
+  if (frost) target = c.frost_target;
+  if (target < c.cool_min) target = c.cool_min;
+  if (target > c.cool_max) target = c.cool_max;
+  last_target_ = target;
+
+  bool demand = in.boiler_valid && hyst_heat(guard_.on, in.t_boiler, target, c.cool_hyst);
+  if (c.source == Source::ROOM && !in.room_valid && c.room_fallback == RoomFallback::STOP) demand = false;
+
+  // --- разрешение ---
+  PermitIn pin;
+  pin.latched_fault = inhibit;
+  pin.mains_present = in.mains;
+  pin.boiler_valid = in.boiler_valid;
+  pin.t_boiler = in.t_boiler; pin.cool_alarm = c.cool_alarm;
+  pin.crosscheck_fault = (fact & F_CROSSCHECK) != 0;
+  pin.flow_fault = (fact & F_NO_FLOW) != 0;
+  pin.relay_welded = (fact & F_RELAY_WELDED) != 0;
+  pin.pump_running = fsm_.pump_on();
+  pin.pump_required = true;
+  pin.mode_allows_heat = (mode_ == Mode::AUTO || mode_ == Mode::MANUAL) || frost;
+  pin.demand = demand;
+  pin.min_off_elapsed = guard_.can_on(now, c);
+  pin.starts_ok = guard_.starts_last_hour(now) < c.max_starts_h;
+  pin.heartbeat_alive = in.heartbeat_alive;
+
+  uint32_t pm = permit_mask(pin);
+  uint32_t sm = pm & SAFETY_BITS;
+  bool permit = (pm == 0);
+
+  // Гейт FSM не должен содержать PB_PUMP: иначе клинч —
+  // насос нельзя запустить, потому что насос не запущен.
+  // Блокировка по насосу продолжает запрещать ГАЗ через permit/sm.
+  uint32_t fsm_sm = sm & ~PB_PUMP;
+
+  // --- FSM ---
+  FsmIn fi;
+  fi.selftest_ok = in.boiler_valid && in.mains && !inhibit;
+  fi.fault_latched = inhibit;
+  fi.mains = in.mains;
+  fi.maint_req = (mode_ == Mode::MAINT);
+  fi.demand = demand; fi.frost = frost;
+  fi.mode_off_summer = (mode_ == Mode::OFF || mode_ == Mode::SUMMER) && !frost;
+  fi.safety_ok = (fsm_sm == 0);
+  fi.exercise_req = !demand && (now - last_ex_ > c.pump_ex_d * 86400000UL);
+  if (fi.exercise_req) last_ex_ = now;
+  fsm_.step(fi, c, now);
+
+  // --- насос ---
+  bool pump_cmd = fsm_.pump_on();
+  if (pump_cmd && !pump_on_ms_) pump_on_ms_ = now;
+  if (!pump_cmd) pump_on_ms_ = 0;
+  if (pump_cmd && !pump_prev_) pump_cyc_++;
+  pump_prev_ = pump_cmd;
+
+  // --- газ ---
+  bool gas_want = fsm_.gas_on() && permit;
+  if (gas_want && !guard_.on) {
+    if (guard_.can_on(now, c)) { guard_.set(true, now); gas_on_ms_ = now; gas_cyc_++; }
+  } else if (!gas_want && guard_.on) {
+    bool emergency = (sm != 0);            // min_on обходится ТОЛЬКО по safety
+    if (emergency || guard_.can_off(now, c)) { guard_.set(false, now); gas_on_ms_ = 0; }
+  }
+
+  // --- наработка ---
+  if (acc_ms_ && now > acc_ms_) {
+    uint32_t d = now - acc_ms_;
+    if (guard_.on) gas_ms_ += d;
+    if (pump_cmd)  pump_ms_ += d;
+  }
+  acc_ms_ = now;
+
+  ControlOut o;
+  o.gas = guard_.on; o.pump = pump_cmd;
+  o.target = target; o.trim = pi_.out;
+  o.fsm = fsm_.st; o.mode = mode_;
+  o.permit = pm; o.faults = fact;
+  o.gas_cycles = gas_cyc_; o.pump_cycles = pump_cyc_;
+  o.gas_ms = gas_ms_; o.pump_ms = pump_ms_;
+  o.maint_left_s = maint_since_ ? (MAINT_TIMEOUT_MS - (now - maint_since_)) / 1000 : 0;
+  o.cfg_dirty = cfg_dirty_; cfg_dirty_ = false;
+  return o;
+}
 } // namespace heat

@@ -1,6 +1,7 @@
 #pragma once
 #include <Arduino.h>
 #include "../lib/control_core/control_core.h"
+#include "../lib/control_core/override.h"
 #include "sensors.h"
 #include "diag.h"
 
@@ -13,6 +14,11 @@ struct StateSnapshot {
   uint32_t gas_cycles=0, pump_cycles=0;
   float gas_hours=0, pump_hours=0;
   uint32_t maint_left_s=0;
+  // runtime-управление
+  heat::Mode mode = heat::Mode::AUTO;
+  float room_setpoint=22, cool_setpoint=55;
+  bool override_active=false;
+  uint32_t override_left_s=0;
 };
 
 extern heat::Config g_cfg;
@@ -28,3 +34,4 @@ void control_task(void*);
 void safety_task(void*);
 StateSnapshot state_get();
 uint32_t faults_ack();
+void control_enqueue(const heat::ControlCommand& cmd);

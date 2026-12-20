@@ -90,7 +90,6 @@ uint32_t permit_mask(const PermitIn& in);
 inline uint32_t permit_safety_mask(const PermitIn& in) { return permit_mask(in) & SAFETY_BITS; }
 inline bool heat_permit(const PermitIn& in) { return permit_mask(in) == 0; }
 
-// Имя не PI: Arduino определяет макрос PI.
 struct PiController {
   float kp = 10, ti = 1500, db = 0.2f, out_min = -15, out_max = 15;
   float integ = 0, out = 0; uint32_t last_ms = 0; bool sat = false;
@@ -132,5 +131,56 @@ ValidationResult validate_sample(float raw, float prev, uint32_t dt_ms, float lo
 
 bool cfg_validate(const Config& c);
 float weather_ff(const Config& c, float t_out, bool out_valid);
+
+// ---------------- SIL-контур: один и тот же код для прошивки и симулятора ----------------
+struct ControlIn {
+  uint32_t now_ms = 0;
+  bool mains = true;
+  bool boiler_valid = false, supply_valid = false, return_valid = false;
+  bool out_valid = false, room_valid = false;
+  float t_boiler = 0, t_supply = 0, t_return = 0, t_out = 0, t_room = 0;
+  bool boiler_failed = false;
+  bool diag_available = false, diag_flame = false, diag_welded = false, diag_degraded = false;
+  bool heartbeat_alive = true;
+};
+
+struct ControlOut {
+  bool gas = false, pump = false;
+  float target = 55, trim = 0;
+  FsmState fsm = FsmState::BOOT;
+  Mode mode = Mode::AUTO;
+  uint32_t permit = 0, faults = 0;
+  uint32_t gas_cycles = 0, pump_cycles = 0;
+  uint64_t gas_ms = 0, pump_ms = 0;
+  uint32_t maint_left_s = 0;
+  bool cfg_dirty = false;
+};
+
+class Controller {
+public:
+  void begin(const Config& c, uint32_t now_ms);
+  ControlOut step(const Config& c, const ControlIn& in);
+  uint32_t ack(const Config& c, const ControlIn& in);
+  void latch(uint32_t bits) { fr_.latch(bits); }
+  void external_gas_off(uint32_t now_ms);
+  uint32_t faults() const { return fr_.active(); }
+  bool gas_on() const { return guard_.on; }
+  void set_mode(Mode m) { mode_ = m; cfg_mode_seen_ = m; }
+
+private:
+  PiController pi_;
+  RelayGuard guard_;
+  Fsm fsm_;
+  FaultReg fr_;
+  Mode mode_ = Mode::AUTO, cfg_mode_seen_ = Mode::AUTO;
+  uint32_t gas_on_ms_ = 0, pump_on_ms_ = 0, last_ex_ = 0, maint_since_ = 0;
+  uint32_t cross_since_ = 0, flow_since_ = 0, noflame_since_ = 0;
+  uint32_t rate_ms_ = 0, pi_last_ = 0, acc_ms_ = 0;
+  float rate_prev_ = 0, ne_ref_ = 0, last_target_ = 55;
+  bool ne_armed_ = false, pump_prev_ = false;
+  uint32_t gas_cyc_ = 0, pump_cyc_ = 0;
+  uint64_t gas_ms_ = 0, pump_ms_ = 0;
+  bool cfg_dirty_ = false;
+};
 
 } // namespace heat
