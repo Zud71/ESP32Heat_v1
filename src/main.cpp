@@ -5,13 +5,14 @@
 #include "tasks.h"
 #include "storage_sd.h"
 #include "net_mgr.h"
+#include "http_server.h"
 
 static TaskHandle_t s_net_handle = nullptr;
 
 void setup() {
   hal_safe_gpio_first();
   Serial.begin(115200); delay(100);
-  Serial.println("\n[ESP32Heat] P1-b boot");
+  Serial.println("\n[ESP32Heat] P1-c boot");
 
   Serial.printf("[HW] flash=%lu MB psram=%lu KB heap=%lu KB fw=%s\n",
     (unsigned long)(ESP.getFlashChipSize()/1048576),
@@ -33,6 +34,7 @@ void setup() {
   sensors_init();
   diag_init();
   net_init();
+  http_init();
 
   xTaskCreatePinnedToCore(control_task,   "ctrl",  6144, nullptr, 20, &g_ctrl_handle, 1);
   xTaskCreatePinnedToCore(safety_task,    "safe",  4096, nullptr, 24, &g_safe_handle, 1);
@@ -60,6 +62,7 @@ void loop() {
   }
 
   if (cfg_take_dirty()) { hal_flash_lock(); cfg_save(); hal_flash_unlock(); }
+  http_ws_poll();
 
   static uint32_t res_last = 0;
   if (millis() - res_last >= 900000UL) { res_last = millis(); res_save(); }
@@ -71,12 +74,13 @@ void loop() {
     auto sd = storage_sd_status();
     auto n = net_status();
     Serial.printf("fsm=%u Tb=%.2f tgt=%.1f gas=%d pump=%d permit=%d faults=0x%08lX "
-                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s rssi=%d ap=%d(%u) %s\n",
+                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s ap=%d(%u) heap=%lu\n",
       (unsigned)s.fsm, s.t_boiler, s.cool_target, s.gas, s.pump, s.permit,
       (unsigned long)s.faults,
       (unsigned long)s.gas_cycles, (unsigned long)s.pump_cycles,
       sd.history_enabled, (unsigned long)sd.raw_count,
-      n.sta_connected, n.ip, n.rssi, n.ap_active, n.ap_clients, n.mdns);
+      n.sta_connected, n.ip, n.ap_active, n.ap_clients,
+      (unsigned long)ESP.getFreeHeap());
     if (sd.last_error[0]) Serial.printf("[SD] %s\n", sd.last_error);
   }
   vTaskDelay(pdMS_TO_TICKS(50));

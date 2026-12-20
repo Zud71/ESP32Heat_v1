@@ -41,20 +41,22 @@ struct Config {
 };
 
 enum FaultBit : uint32_t {
-  F_OVERTEMP        = 1u << 0,
-  F_SENSOR_BOILER   = 1u << 1,
-  F_CROSSCHECK      = 1u << 2,
-  F_NO_FLOW         = 1u << 3,
-  F_HEARTBEAT       = 1u << 4,
-  F_CONFIG          = 1u << 5,
-  F_RELAY_NO_EFFECT = 1u << 6,
-  F_RELAY_WELDED    = 1u << 7,
-  F_NO_FLAME        = 1u << 8,
-  F_DIAG_ABSENT     = 1u << 9,
-  F_SAFETY_MISMATCH = 1u << 10,
-  F_ROOM_ALL_LOST   = 1u << 11,
-  F_CONTACT_DEGRADED= 1u << 13,
+  F_OVERTEMP         = 1u << 0,
+  F_SENSOR_BOILER    = 1u << 1,
+  F_CROSSCHECK       = 1u << 2,
+  F_NO_FLOW          = 1u << 3,
+  F_HEARTBEAT        = 1u << 4,
+  F_CONFIG           = 1u << 5,
+  F_RELAY_NO_EFFECT  = 1u << 6,
+  F_RELAY_WELDED     = 1u << 7,
+  F_NO_FLAME         = 1u << 8,
+  F_DIAG_ABSENT      = 1u << 9,
+  F_SAFETY_MISMATCH  = 1u << 10,
+  F_ROOM_ALL_LOST    = 1u << 11,
+  F_RETURN_LOW       = 1u << 12,
+  F_CONTACT_DEGRADED = 1u << 13,
 };
+
 constexpr uint32_t LATCH_BITS = F_OVERTEMP | F_SENSOR_BOILER | F_CROSSCHECK | F_NO_FLOW |
                                 F_HEARTBEAT | F_RELAY_NO_EFFECT | F_RELAY_WELDED | F_SAFETY_MISMATCH;
 constexpr uint32_t HEAT_INHIBIT_BITS = LATCH_BITS | F_DIAG_ABSENT | F_NO_FLAME;
@@ -88,7 +90,7 @@ uint32_t permit_mask(const PermitIn& in);
 inline uint32_t permit_safety_mask(const PermitIn& in) { return permit_mask(in) & SAFETY_BITS; }
 inline bool heat_permit(const PermitIn& in) { return permit_mask(in) == 0; }
 
-// Переименовано: Arduino определяет #define PI 3.1415...
+// Имя не PI: Arduino определяет макрос PI.
 struct PiController {
   float kp = 10, ti = 1500, db = 0.2f, out_min = -15, out_max = 15;
   float integ = 0, out = 0; uint32_t last_ms = 0; bool sat = false;
