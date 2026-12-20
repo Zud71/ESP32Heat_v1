@@ -38,13 +38,24 @@ void test_safety_vs_cycle_bits() {
 
 void test_min_off_and_max_starts() {
   Config c; RelayGuard g;
-  g.set(true,0); g.set(false,1000);
-  TEST_ASSERT_FALSE(g.can_on(2000,c));
-  TEST_ASSERT_TRUE(g.can_on(301000,c));
-  RelayGuard g2; uint32_t t=0;
-  for (int i=0;i<6;i++){ g2.set(true,t); g2.set(false,t+1000); t+=600000; }
-  TEST_ASSERT_EQUAL_UINT8(6, g2.starts_last_hour(t));
-  TEST_ASSERT_FALSE(g2.can_on(t,c));
+  g.set(true, 0); g.set(false, 1000);
+  TEST_ASSERT_FALSE(g.can_on(2000, c));      // min_off не истёк
+  TEST_ASSERT_TRUE(g.can_on(301000, c));     // 300 с прошло
+
+  // 6 пусков с шагом 500 с — все гарантированно внутри часа
+  RelayGuard g2; uint32_t t = 0;
+  for (int i = 0; i < 6; i++) { g2.set(true, t); g2.set(false, t + 1000); t += 500000; }
+  // пуски: 0, 500k, 1000k, 1500k, 2000k, 2500k; last_off = 2501000
+
+  // Момент, когда min_off уже истёк, но окно ещё полно —
+  // отказ должен быть именно по лимиту пусков, а не по min_off.
+  uint32_t now = 2801000;
+  TEST_ASSERT_EQUAL_UINT8(6, g2.starts_last_hour(now));
+  TEST_ASSERT_FALSE(g2.can_on(now, c));      // 7-й пуск запрещён лимитом 6/ч
+
+  // Через час после первого пуска окно освобождается на один слот
+  TEST_ASSERT_EQUAL_UINT8(5, g2.starts_last_hour(3600001UL));
+  TEST_ASSERT_TRUE(g2.can_on(3600001UL, c));
 }
 
 void test_min_on_blocks_normal_off() {
@@ -107,11 +118,19 @@ void test_weather_and_sensor() {
   TEST_ASSERT_TRUE(r.valid);                          // 0.0 C валиден для улицы
 }
 
+void test_starts_window_boundary() {
+  Config c; RelayGuard g;
+  g.set(true, 0); g.set(false, 1000);
+  TEST_ASSERT_EQUAL_UINT8(1, g.starts_last_hour(3599999UL));  // ещё внутри окна
+  TEST_ASSERT_EQUAL_UINT8(0, g.starts_last_hour(3600000UL));  // ровно час — уже вне
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_permit_ok_and_each_blocker);
   RUN_TEST(test_safety_vs_cycle_bits);
   RUN_TEST(test_min_off_and_max_starts);
+  RUN_TEST(test_starts_window_boundary);  
   RUN_TEST(test_min_on_blocks_normal_off);
   RUN_TEST(test_hyst_no_chatter);
   RUN_TEST(test_pi_hold_and_clamp);
