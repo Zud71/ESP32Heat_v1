@@ -22,6 +22,37 @@ static float s_rate_prev=0; static uint32_t s_rate_ms=0;
 static float s_last_target=55;
 static uint32_t s_cfg_ver=1; static bool s_cfg_ver_bad=false;
 
+static portMUX_TYPE r_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_gas_cyc=0, s_pump_cyc=0;
+static uint64_t s_gas_ms_tot=0, s_pump_ms_tot=0;
+static uint32_t s_last_acc_ms=0;
+static uint32_t s_maint_since=0;
+static bool s_cfg_dirty=false;
+static const uint32_t MAINT_TIMEOUT_MS = 1800000UL;   // 30 мин, SAF-10
+
+void res_load() {
+  Preferences p; p.begin("res", true);
+  s_gas_cyc  = p.getUInt("gas_cyc", 0);
+  s_pump_cyc = p.getUInt("pump_cyc", 0);
+  s_gas_ms_tot  = (uint64_t)p.getUInt("gas_s", 0)  * 1000ULL;
+  s_pump_ms_tot = (uint64_t)p.getUInt("pump_s", 0) * 1000ULL;
+  p.end();
+}
+void res_save() {
+  uint32_t gc, pc, gs, ps;
+  portENTER_CRITICAL(&r_mux);
+  gc = s_gas_cyc; pc = s_pump_cyc;
+  gs = (uint32_t)(s_gas_ms_tot / 1000); ps = (uint32_t)(s_pump_ms_tot / 1000);
+  portEXIT_CRITICAL(&r_mux);
+  hal_flash_lock();
+  Preferences p; p.begin("res", false);
+  p.putUInt("gas_cyc", gc); p.putUInt("pump_cyc", pc);
+  p.putUInt("gas_s", gs);   p.putUInt("pump_s", ps);
+  p.end();
+  hal_flash_unlock();
+}
+bool cfg_take_dirty() { bool d = s_cfg_dirty; s_cfg_dirty = false; return d; }
+
 // ---------- Конфиг: маппинг из core_cfg_map.h (генерируется из схемы) ----------
 static void cfg_rw(bool save) {
   auto one = [&](const char* ns, auto fn) { Preferences p; p.begin(ns, !save); fn(p); p.end(); };
@@ -65,11 +96,29 @@ void cfg_load() {
   { Preferences p; p.begin("room", false); if (p.isKey("fb")) p.remove("fb"); p.end(); }
   s_pi.kp=g_cfg.pi_kp; s_pi.ti=g_cfg.pi_ti; s_pi.db=g_cfg.pi_db;
   s_pi.out_min=-g_cfg.pi_trim; s_pi.out_max=g_cfg.pi_trim; s_pi.reset(0);
+    SensorsCfg sc;
+  sc.period_ms = g_cfg.ow_period * 1000;
+  sc.retry = g_cfg.ow_retry;
+  sc.fail_tries = g_cfg.boiler_fail_tries;
+  sc.stuck_ms = g_cfg.stuck_timeout * 1000;
+  sensors_configure(sc);
+
+  DiagCfg dc;
+  dc.v_closed_max = g_cfg.v_closed_max;
+  dc.v_open_min   = g_cfg.v_open_min;
+  dc.emf_min      = g_cfg.emf_min;
+  dc.contact_base = g_cfg.contact_base;
+  dc.contact_warn_x = g_cfg.contact_warn_x;
+  diag_configure(dc);
 }
 void cfg_save() { cfg_rw(true); }
 void cfg_factory_reset() {
-  const char* ns[] = {"ctrl","room","cool","inner","relay","pump","wx","frost","sens","cross","flow","diag","sys"};
+  const char* ns[] = {"ctrl","room","cool","inner","relay","pump","wx","frost",
+                      "sens","cross","flow","diag","sys","res"};
   for (auto n : ns) { Preferences p; p.begin(n,false); p.clear(); p.end(); }
+  portENTER_CRITICAL(&r_mux);
+  s_gas_cyc = s_pump_cyc = 0; s_gas_ms_tot = s_pump_ms_tot = 0;
+  portEXIT_CRITICAL(&r_mux);
   g_cfg = heat::Config{}; cfg_save();
   Serial.println("[CFG] factory reset");
 }
@@ -95,6 +144,7 @@ static bool mode_allows_heat(heat::Mode m) { return m==heat::Mode::AUTO || m==he
 
 static void update_faults(const SensorSnapshot& ss, const DiagSnapshot& d, uint32_t now, bool gas_on) {
   portENTER_CRITICAL(&f_mux);
+  s_fr.set_live(heat::F_CONTACT_DEGRADED, d.available && d.degraded);
   s_fr.set_live(heat::F_ROOM_ALL_LOST, g_cfg.source==heat::Source::ROOM && !ss.room_valid);
   s_fr.set_live(heat::F_DIAG_ABSENT, g_cfg.diag_required && !d.available);
   if (gas_on && d.available && !d.flame) {
@@ -146,7 +196,25 @@ void control_task(void*) {
     uint32_t fact = faults_active();
 
     if (++tick >= 10) {
-      tick = 0;
+      
+      // Таймаут обслуживания (SAF-10)
+      if (g_cfg.mode == heat::Mode::MAINT) {
+        if (!s_maint_since) s_maint_since = now;
+        if (now - s_maint_since >= MAINT_TIMEOUT_MS) {
+          g_cfg.mode = heat::Mode::AUTO; s_maint_since = 0; s_cfg_dirty = true;
+          Serial.println("[MAINT] timeout 30 min -> AUTO");
+        }
+      } else s_maint_since = 0;
+
+      // Наработка реле
+      if (s_last_acc_ms) {
+        uint32_t dms = now - s_last_acc_ms;
+        portENTER_CRITICAL(&r_mux);
+        if (s_guard.on)     s_gas_ms_tot  += dms;
+        if (s_fsm.pump_on()) s_pump_ms_tot += dms;
+        portEXIT_CRITICAL(&r_mux);
+      }
+      s_last_acc_ms = now;
       bool frost = g_cfg.frost_en && ((ss.room_valid && ss.t_room < g_cfg.frost_on) ||
                                      (!ss.room_valid && ss.supply_valid && ss.t_supply < 10));
       float ff = heat::weather_ff(g_cfg, ss.t_out, ss.out_valid);
@@ -208,11 +276,17 @@ void control_task(void*) {
       bool pump_cmd = s_fsm.pump_on();
       if (pump_cmd && !s_pump_on_ms) s_pump_on_ms = now;
       if (!pump_cmd) s_pump_on_ms = 0;
+      static bool s_pump_prev = false;
+      if (pump_cmd && !s_pump_prev) { portENTER_CRITICAL(&r_mux); s_pump_cyc++; portEXIT_CRITICAL(&r_mux); }
+      s_pump_prev = pump_cmd;
       hal_pump(pump_cmd);
 
       bool gas_want = s_fsm.gas_on() && permit;
       if (gas_want && !s_guard.on) {
-        if (s_guard.can_on(now, g_cfg)) { hal_gas(true); s_guard.set(true, now); s_gas_on_ms = now; }
+        if (s_guard.can_on(now, g_cfg)) {
+          hal_gas(true); s_guard.set(true, now); s_gas_on_ms = now;
+          portENTER_CRITICAL(&r_mux); s_gas_cyc++; portEXIT_CRITICAL(&r_mux);
+        }
       } else if (!gas_want && s_guard.on) {
         bool emergency = (sm != 0);
         if (emergency || s_guard.can_off(now, g_cfg)) { hal_gas(false); s_guard.set(false, now); s_gas_on_ms = 0; }
@@ -225,6 +299,12 @@ void control_task(void*) {
       o.t_out=ss.t_out; o.t_room=ss.t_room; o.cool_target=target; o.pi_trim=s_pi.out;
       o.emf_mv=d.emf_mv; o.v_contact_mv=d.v_contact_mv; o.diag_available=d.available; o.flame=d.flame;
       o.gas=s_guard.on; o.pump=pump_cmd; o.mains=mains; o.permit=permit; o.permit_mask=pm; o.faults=fact;
+      portENTER_CRITICAL(&r_mux);
+      o.gas_cycles = s_gas_cyc; o.pump_cycles = s_pump_cyc;
+      o.gas_hours  = (float)(s_gas_ms_tot  / 3600000.0);
+      o.pump_hours = (float)(s_pump_ms_tot / 3600000.0);
+      portEXIT_CRITICAL(&r_mux);
+      o.maint_left_s = s_maint_since ? (MAINT_TIMEOUT_MS - (now - s_maint_since)) / 1000 : 0;
       publish(o);
     }
     vTaskDelay(pdMS_TO_TICKS(100));

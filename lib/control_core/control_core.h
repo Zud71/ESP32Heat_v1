@@ -53,7 +53,7 @@ enum FaultBit : uint32_t {
   F_DIAG_ABSENT     = 1u << 9,
   F_SAFETY_MISMATCH = 1u << 10,
   F_ROOM_ALL_LOST   = 1u << 11,
-  F_RETURN_LOW      = 1u << 12,
+  F_CONTACT_DEGRADED= 1u << 13,
 };
 constexpr uint32_t LATCH_BITS = F_OVERTEMP | F_SENSOR_BOILER | F_CROSSCHECK | F_NO_FLOW |
                                 F_HEARTBEAT | F_RELAY_NO_EFFECT | F_RELAY_WELDED | F_SAFETY_MISMATCH;

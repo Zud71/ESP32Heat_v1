@@ -26,3 +26,6 @@ float hal_vbat();
 void hal_buzzer(bool on);
 BtnEvent hal_button_poll();     // вызывать из loop()
 void hal_wdt_reset();
+// ARCH-05: запись внутренней flash и транзакции 1-Wire взаимно исключены
+void hal_flash_lock();
+void hal_flash_unlock();

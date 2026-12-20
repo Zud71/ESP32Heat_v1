@@ -8,10 +8,11 @@
 
 static Adafruit_ADS1115 s_ads;
 static bool s_ok = false, s_gas_cmd = false;
+static DiagCfg s_cfg;
 static portMUX_TYPE d_mux = portMUX_INITIALIZER_UNLOCKED;
 static DiagSnapshot s_d;
-static const float V_CLOSED_MAX = 20, V_OPEN_MIN = 150, EMF_MIN = 250, CNT_BASE = 8, CNT_WARN_X = 2.0f;
 
+void diag_configure(const DiagCfg& c) { s_cfg = c; }
 void diag_set_gas_cmd(bool on) { s_gas_cmd = on; }
 DiagSnapshot diag_get() { DiagSnapshot d; portENTER_CRITICAL(&d_mux); d = s_d; portEXIT_CRITICAL(&d_mux); return d; }
 
@@ -27,20 +28,17 @@ void diag_task(void*) {
   for (;;) {
     DiagSnapshot d; d.available = s_ok;
     if (s_ok) {
-      // AIN2-AIN3: ЭДС термогенератора (до ~0.9 В)
       s_ads.setGain(GAIN_FOUR);                       // ±1.024 В, 31.25 мкВ/LSB
       d.emf_mv = s_ads.computeVolts(s_ads.readADC_Differential_2_3()) * 1000.0f;
-      // AIN0-AIN1: напряжение на контакте газового реле
       s_ads.setGain(s_gas_cmd ? GAIN_SIXTEEN : GAIN_FOUR);
       d.v_contact_mv = s_ads.computeVolts(s_ads.readADC_Differential_0_1()) * 1000.0f;
-      d.flame = d.emf_mv > EMF_MIN;
+      d.flame = d.emf_mv > s_cfg.emf_min;
       if (s_gas_cmd) {
-        d.closed_ok  = (d.v_contact_mv <= V_CLOSED_MAX) && (d.v_contact_mv > 0.5f);
+        d.closed_ok  = (d.v_contact_mv <= s_cfg.v_closed_max) && (d.v_contact_mv > 0.5f);
         d.no_current = (d.v_contact_mv <= 0.5f);
-        d.degraded   = (d.v_contact_mv > CNT_BASE * CNT_WARN_X);
+        d.degraded   = (d.v_contact_mv > s_cfg.contact_base * s_cfg.contact_warn_x);
       } else {
-        // разомкнуто: при наличии ЭДС напряжение должно быть полным; мало -> ток обходит контакт
-        d.welded = d.flame && (d.v_contact_mv < V_OPEN_MIN);
+        d.welded = d.flame && (d.v_contact_mv < s_cfg.v_open_min);
       }
     }
     portENTER_CRITICAL(&d_mux); s_d = d; portEXIT_CRITICAL(&d_mux);

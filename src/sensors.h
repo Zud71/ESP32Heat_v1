@@ -3,6 +3,13 @@
 
 enum class Role : uint8_t { NONE, BOILER, SUPPLY, RETURN, OUTDOOR, ROOM };
 
+struct SensorsCfg {
+  uint32_t period_ms = 5000;
+  uint32_t retry = 3;
+  uint32_t fail_tries = 3;
+  uint32_t stuck_ms = 1800000;
+};
+
 struct SensorSnapshot {
   float t_boiler=0, t_supply=0, t_return=0, t_out=0, t_room=0;
   bool boiler_valid=false, supply_valid=false, return_valid=false, out_valid=false, room_valid=false;
@@ -11,9 +18,10 @@ struct SensorSnapshot {
   uint8_t gas_toggles=0;
 };
 
+void sensors_configure(const SensorsCfg& c);
 void sensors_init();
 void sensors_task(void*);
 SensorSnapshot sensors_get();
-void sensors_set_room_external(float t, uint32_t ttl_s);   // HA/BLE (P2)
-void sensors_notify_gas(bool on);                          // для stuck-detect
-void sensors_bind(Role role, const uint8_t rom[8]);        // привязка из конфига (P1)
+void sensors_set_room_external(float t, uint32_t ttl_s);
+void sensors_notify_gas(bool on);
+void sensors_bind(Role role, const uint8_t rom[8]);

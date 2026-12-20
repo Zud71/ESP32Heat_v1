@@ -11,6 +11,7 @@ static volatile uint32_t g_beat = 0, g_beat_ms = 0;
 static volatile bool g_hb_on = false;
 static bool s_mains = false;
 static uint32_t s_mains_since = 0;
+static SemaphoreHandle_t s_flash_mux = nullptr;
 
 // Heartbeat 10 кГц, gated по живости control. НЕ LEDC (LEDC автономен от CPU).
 static bool IRAM_ATTR hb_isr(gptimer_handle_t, const gptimer_alarm_event_data_t*, void*) {
@@ -36,6 +37,7 @@ void hal_safe_gpio_first() {
 
 void hal_init() {
   analogReadResolution(12);
+  s_flash_mux = xSemaphoreCreateMutex();
   pinMode(pins::BUTTON, INPUT_PULLUP);
   pinMode(pins::MAINS, INPUT);
   pinMode(pins::VBAT, INPUT);
@@ -83,6 +85,8 @@ bool hal_mains_present() { return s_mains; }
 float hal_vbat() { return analogReadMilliVolts(pins::VBAT) * 2.0f / 1000.0f; }
 void hal_buzzer(bool on) { ledcWrite(pins::BUZZER, on ? 512 : 0); }
 void hal_wdt_reset() { esp_task_wdt_reset(); }
+void hal_flash_lock()   { if (s_flash_mux) xSemaphoreTake(s_flash_mux, portMAX_DELAY); }
+void hal_flash_unlock() { if (s_flash_mux) xSemaphoreGive(s_flash_mux); }
 
 BtnEvent hal_button_poll() {
   static uint32_t down_ms = 0; static bool reported = false;

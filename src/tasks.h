@@ -10,6 +10,9 @@ struct StateSnapshot {
   float cool_target=55, pi_trim=0, emf_mv=0, v_contact_mv=0;
   bool gas=false, pump=false, mains=false, permit=false, diag_available=false, flame=false;
   uint32_t permit_mask=0, faults=0;
+  uint32_t gas_cycles=0, pump_cycles=0;
+  float gas_hours=0, pump_hours=0;
+  uint32_t maint_left_s=0;
 };
 
 extern heat::Config g_cfg;
@@ -18,7 +21,10 @@ extern TaskHandle_t g_ctrl_handle, g_safe_handle, g_sens_handle, g_diag_handle;
 void cfg_load();
 void cfg_save();
 void cfg_factory_reset();
+bool cfg_take_dirty();
+void res_load();
+void res_save();
 void control_task(void*);
 void safety_task(void*);
 StateSnapshot state_get();
-uint32_t faults_ack();          // возвращает снятые биты
+uint32_t faults_ack();
