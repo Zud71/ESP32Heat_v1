@@ -5,7 +5,8 @@
 #include "../lib/control_core/core_cfg_map.h"
 
 heat::Config g_cfg;
-TaskHandle_t g_ctrl_handle=nullptr, g_safe_handle=nullptr, g_sens_handle=nullptr, g_diag_handle=nullptr;
+TaskHandle_t g_ctrl_handle=nullptr, g_safe_handle=nullptr, g_sens_handle=nullptr,
+             g_diag_handle=nullptr, g_sd_handle=nullptr;
 
 static heat::PiController s_pi;
 static heat::RelayGuard s_guard;

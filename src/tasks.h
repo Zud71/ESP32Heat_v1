@@ -16,7 +16,7 @@ struct StateSnapshot {
 };
 
 extern heat::Config g_cfg;
-extern TaskHandle_t g_ctrl_handle, g_safe_handle, g_sens_handle, g_diag_handle;
+extern TaskHandle_t g_ctrl_handle, g_safe_handle, g_sens_handle, g_diag_handle, g_sd_handle;
 
 void cfg_load();
 void cfg_save();
