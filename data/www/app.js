@@ -367,7 +367,7 @@ function shell() {
 function topbar() {
   const st = S.state || {}; const online = S.mode === "demo" || S.wsOk || !!S.state;
   return `<header class="top">
-    <div class="brand"><svg viewBox="0 0 128 128"><use href="/icon.svg#"/></svg><div>ESP32Heat<small>${esc(S.info?.name || "Boiler control")}</small></div></div>
+    <div class="brand">${flameSvg(30)}<div>ESP32Heat<small>${esc(S.info?.name || "Boiler control")}</small></div></div>
     <span class="pill"><span class="dot ${online ? "ok" : "bad"}"></span>${online ? t("connected") : t("disconnected")} · ${S.wsOk ? t("ws") : t("polling")}</span>
     <span class="pill">${t("mode")} <b>${esc(S.control?.mode || st.mode || "AUTO")}</b></span>
     <span class="pill">${t("gas")} <b style="color:${st.gas ? COLORS.gas : "var(--dim)"}">${st.gas ? t("on") : t("off")}</b></span>
@@ -590,7 +590,7 @@ function systemView() {
 
 function loginView() {
   return `<div class="login"><div class="box fade">
-    <svg class="flame" viewBox="0 0 128 128"><use href="/icon.svg#"/></svg>
+    <div class="flame">${flameSvg(64)}</div>
     <h1>ESP32Heat</h1><div class="sub">${S.mustChange ? t("changePass") : t("deviceLogin")}</div>
     ${S.mustChange ? `
       <div class="field" style="margin-top:16px"><label>${t("oldPass")}</label><input id="lp_old" type="password"></div>
@@ -873,3 +873,13 @@ window.addEventListener("hashchange", () => { S.route = location.hash.slice(1) |
 })();
 
 })();
+
+function flameSvg(size = 30) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 128 128" aria-hidden="true">
+    <rect width="128" height="128" rx="28" fill="#12202c"/>
+    <path d="M64 18c10 16 26 26 26 48a26 26 0 0 1-52 0c0-12 6-20 12-28 2 10 6 14 10 16-2-14 0-24 4-36z" fill="#ff6a2b"/>
+    <path d="M64 40c7 12 17 18 17 33a17 17 0 0 1-34 0c0-10 5-16 10-22 1 7 4 10 7 11-1-9 0-15 0-22z" fill="#ffb020"/>
+    <path d="M64 62c5 8 12 12 12 22a12 12 0 0 1-24 0c0-8 6-12 12-22z" fill="#fff3c4"/>
+    <circle cx="98" cy="30" r="6" fill="#37d67a"/>
+  </svg>`;
+}
