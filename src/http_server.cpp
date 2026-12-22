@@ -757,8 +757,10 @@ void http_init() {
   s_srv.on("/api/v1/config", HTTP_GET, h_config_get);
   s_srv.on("/api/v1/config/export", HTTP_GET, h_config_export);
   s_srv.on("/api/v1/config/factory-reset", HTTP_POST, h_config_factory);
-  s_srv.on("/", HTTP_GET, h_root);
+  s_srv.on("/legacy", HTTP_GET, h_root);
 
+  void web_ui_register(AsyncWebServer& srv);
+  web_ui_register(s_srv);
   http_register_ota(s_srv);
 
   s_srv.onNotFound([](AsyncWebServerRequest* req) {
@@ -768,3 +770,6 @@ void http_init() {
   s_srv.begin();
   Serial.println("[HTTP] server on :80");
 }
+
+
+
