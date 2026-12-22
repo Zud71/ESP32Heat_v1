@@ -6,13 +6,32 @@
 #include "storage_sd.h"
 #include "net_mgr.h"
 #include "http_server.h"
+#include "ota_mgr.h"
 
 static TaskHandle_t s_net_handle = nullptr;
 
+static void toggle_maint() {
+  StateSnapshot s = state_get();
+  heat::ControlCommand cmd;
+  cmd.priority = (uint8_t)heat::CmdSource::LOCAL;
+  if (s.mode == heat::Mode::MAINT) {
+    cmd.type = heat::CmdType::CLEAR;
+    Serial.println("[BTN] выход из MAINTENANCE");
+  } else {
+    cmd.type = heat::CmdType::SET;
+    cmd.ov.has_mode = true;
+    cmd.ov.mode = heat::Mode::MAINT;
+    Serial.println("[BTN] вход в MAINTENANCE (таймаут 30 мин)");
+  }
+  control_enqueue(cmd);
+}
+
 void setup() {
-  hal_safe_gpio_first();
+  hal_safe_gpio_first();          // SAF-06: реле разомкнуты до любой инициализации
   Serial.begin(115200); delay(100);
-  Serial.println("\n[ESP32Heat] P1-c boot");
+  Serial.println("\n[ESP32Heat] P1-h boot");
+
+  ota_boot_early();               // до тяжёлой инициализации: счётчик загрузок
 
   Serial.printf("[HW] flash=%lu MB psram=%lu KB heap=%lu KB fw=%s\n",
     (unsigned long)(ESP.getFlashChipSize()/1048576),
@@ -51,6 +70,9 @@ void loop() {
   if (e == BtnEvent::SHORT) {
     faults_ack();
     hal_buzzer(true); delay(80); hal_buzzer(false);
+  } else if (e == BtnEvent::DOUBLE) {
+    toggle_maint();
+    hal_buzzer(true); delay(40); hal_buzzer(false);
   } else if (e == BtnEvent::AP_HOLD) {
     net_toggle_ap();
     net_print_ap_pass();
@@ -64,6 +86,12 @@ void loop() {
   if (cfg_take_dirty()) { hal_flash_lock(); cfg_save(); hal_flash_unlock(); }
   http_ws_poll();
 
+  {
+    StateSnapshot s = state_get();
+    bool config_ok = (s.faults & heat::F_CONFIG) == 0;
+    ota_health_tick(millis(), config_ok);
+  }
+
   static uint32_t res_last = 0;
   if (millis() - res_last >= 900000UL) { res_last = millis(); res_save(); }
 
@@ -73,15 +101,19 @@ void loop() {
     auto s = state_get();
     auto sd = storage_sd_status();
     auto n = net_status();
-    Serial.printf("fsm=%u Tb=%.2f tgt=%.1f gas=%d pump=%d permit=%d faults=0x%08lX "
-                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s ap=%d(%u) heap=%lu\n",
-      (unsigned)s.fsm, s.t_boiler, s.cool_target, s.gas, s.pump, s.permit,
+    auto o = ota_status();
+    Serial.printf("fsm=%u mode=%u Tb=%.2f tgt=%.1f gas=%d pump=%d faults=0x%08lX "
+                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s ap=%d heap=%lu | ota pend=%d att=%lu/%lu ok=%d keys=%u\n",
+      (unsigned)s.fsm, (unsigned)s.mode, s.t_boiler, s.cool_target, s.gas, s.pump,
       (unsigned long)s.faults,
       (unsigned long)s.gas_cycles, (unsigned long)s.pump_cycles,
       sd.history_enabled, (unsigned long)sd.raw_count,
-      n.sta_connected, n.ip, n.ap_active, n.ap_clients,
-      (unsigned long)ESP.getFreeHeap());
+      n.sta_connected, n.ip, n.ap_active,
+      (unsigned long)ESP.getFreeHeap(),
+      o.pending, (unsigned long)o.attempts, (unsigned long)o.max_attempts,
+      o.health_confirmed, o.pubkey_count);
     if (sd.last_error[0]) Serial.printf("[SD] %s\n", sd.last_error);
+    if (o.last_error[0]) Serial.printf("[OTA] %s\n", o.last_error);
   }
   vTaskDelay(pdMS_TO_TICKS(50));
 }

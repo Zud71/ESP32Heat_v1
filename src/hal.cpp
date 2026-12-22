@@ -9,6 +9,7 @@
 static gptimer_handle_t s_tmr = nullptr;
 static volatile uint32_t g_beat = 0, g_beat_ms = 0;
 static volatile bool g_hb_on = false;
+static volatile bool g_io_paused = false;
 static bool s_mains = false;
 static uint32_t s_mains_since = 0;
 static SemaphoreHandle_t s_flash_mux = nullptr;
@@ -36,8 +37,8 @@ void hal_safe_gpio_first() {
 }
 
 void hal_init() {
-  analogReadResolution(12);
   s_flash_mux = xSemaphoreCreateMutex();
+  analogReadResolution(12);
   pinMode(pins::BUTTON, INPUT_PULLUP);
   pinMode(pins::MAINS, INPUT);
   pinMode(pins::VBAT, INPUT);
@@ -66,7 +67,7 @@ void hal_init() {
 
 void hal_tick_100ms() {
   hal_beat();
-  uint32_t mv = analogReadMilliVolts(pins::MAINS);      // делитель 100k/100k: 5 В -> 2.5 В
+  uint32_t mv = analogReadMilliVolts(pins::MAINS);
   bool now = s_mains ? (mv > 1200) : (mv > 1800);
   uint32_t t = millis();
   if (now != s_mains) {
@@ -87,19 +88,38 @@ void hal_buzzer(bool on) { ledcWrite(pins::BUZZER, on ? 512 : 0); }
 void hal_wdt_reset() { esp_task_wdt_reset(); }
 void hal_flash_lock()   { if (s_flash_mux) xSemaphoreTake(s_flash_mux, portMAX_DELAY); }
 void hal_flash_unlock() { if (s_flash_mux) xSemaphoreGive(s_flash_mux); }
+void hal_io_pause(bool paused) { g_io_paused = paused; }
+bool hal_io_paused() { return g_io_paused; }
 
 BtnEvent hal_button_poll() {
-  static uint32_t down_ms = 0; static bool reported = false;
+  static uint32_t down_ms = 0;
+  static bool reported = false;
+  static uint32_t pending_short_ms = 0;
   bool pressed = digitalRead(pins::BUTTON) == LOW;
   uint32_t t = millis();
+
   if (pressed) {
     if (down_ms == 0) { down_ms = t; reported = false; }
     uint32_t held = t - down_ms;
-    if (!reported && held >= 10000) { reported = true; return BtnEvent::FACTORY_RESET; }
-    if (!reported && held >= 3000)  { reported = true; return BtnEvent::AP_HOLD; }
-  } else if (down_ms) {
-    uint32_t held = t - down_ms; down_ms = 0;
-    if (!reported && held >= 50 && held < 3000) return BtnEvent::SHORT;
+    if (!reported && held >= 10000) { reported = true; pending_short_ms = 0; return BtnEvent::FACTORY_RESET; }
+    if (!reported && held >= 3000)  { reported = true; pending_short_ms = 0; return BtnEvent::AP_HOLD; }
+  } else {
+    if (down_ms) {
+      uint32_t held = t - down_ms;
+      down_ms = 0;
+      if (!reported && held >= 50 && held < 3000) {
+        if (pending_short_ms && (t - pending_short_ms) < 400) {
+          pending_short_ms = 0;
+          return BtnEvent::DOUBLE;
+        }
+        pending_short_ms = t;
+      }
+    }
+    // Одиночное нажатие подтверждается после окна двойного.
+    if (pending_short_ms && (t - pending_short_ms) >= 400) {
+      pending_short_ms = 0;
+      return BtnEvent::SHORT;
+    }
   }
   return BtnEvent::NONE;
 }

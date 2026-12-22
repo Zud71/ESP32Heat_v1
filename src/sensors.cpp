@@ -106,6 +106,16 @@ void sensors_task(void*) {
     const uint32_t period = s_cfg.period_ms;
     const uint32_t stale  = 3 * period;
 
+    // На время записи flash (OTA) ввод-вывод остановлен:
+    // bit-bang 1-Wire не совместим с отключённым кэшем.
+    if (hal_io_paused()) {
+      waiting = false;
+      req_ms = now;
+      esp_task_wdt_reset();
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
+
     if (!waiting && now - req_ms >= period) {
       hal_flash_lock();
       for (auto& b : buses) if (b.n) b.dt->requestTemperatures();
@@ -147,7 +157,7 @@ void sensors_task(void*) {
       }
       hal_flash_unlock();
 
-      if (need_recovery) {                 // вне lock: sensors_init берёт его сам
+      if (need_recovery) {
         digitalWrite(pins::OW_PWR_EN, LOW);  vTaskDelay(pdMS_TO_TICKS(200));
         digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(100));
         sensors_init();

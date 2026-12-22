@@ -26,6 +26,11 @@ void diag_init() {
 void diag_task(void*) {
   esp_task_wdt_add(nullptr);
   for (;;) {
+    if (hal_io_paused()) {
+      esp_task_wdt_reset();
+      vTaskDelay(pdMS_TO_TICKS(100));
+      continue;
+    }
     DiagSnapshot d; d.available = s_ok;
     if (s_ok) {
       s_ads.setGain(GAIN_FOUR);                       // ±1.024 В, 31.25 мкВ/LSB
