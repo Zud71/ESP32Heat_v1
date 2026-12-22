@@ -16,20 +16,7 @@ static const uint32_t K[64] = {
 
 static inline uint32_t rotr(uint32_t x, unsigned n) { return (x >> n) | (x << (32 - n)); }
 
-struct Ctx {
-  uint32_t h[8];
-  uint64_t total;
-  uint8_t buf[64];
-  size_t n;
-};
-
-static void ctx_init(Ctx& c) {
-  c.h[0]=0x6a09e667u; c.h[1]=0xbb67ae85u; c.h[2]=0x3c6ef372u; c.h[3]=0xa54ff53au;
-  c.h[4]=0x510e527fu; c.h[5]=0x9b05688cu; c.h[6]=0x1f83d9abu; c.h[7]=0x5be0cd19u;
-  c.total = 0; c.n = 0;
-}
-
-static void ctx_block(Ctx& c, const uint8_t* p) {
+static void sha_block(uint32_t h[8], const uint8_t* p) {
   uint32_t w[64];
   for (int i = 0; i < 16; i++) {
     w[i] = ((uint32_t)p[4*i] << 24) | ((uint32_t)p[4*i+1] << 16) |
@@ -40,49 +27,55 @@ static void ctx_block(Ctx& c, const uint8_t* p) {
     uint32_t s1 = rotr(w[i-2],17) ^ rotr(w[i-2],19) ^ (w[i-2] >> 10);
     w[i] = w[i-16] + s0 + w[i-7] + s1;
   }
-  uint32_t a=c.h[0],b=c.h[1],cc=c.h[2],d=c.h[3],e=c.h[4],f=c.h[5],g=c.h[6],h=c.h[7];
+  uint32_t a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],hh=h[7];
   for (int i = 0; i < 64; i++) {
     uint32_t S1 = rotr(e,6) ^ rotr(e,11) ^ rotr(e,25);
     uint32_t ch = (e & f) ^ ((~e) & g);
-    uint32_t t1 = h + S1 + ch + K[i] + w[i];
+    uint32_t t1 = hh + S1 + ch + K[i] + w[i];
     uint32_t S0 = rotr(a,2) ^ rotr(a,13) ^ rotr(a,22);
-    uint32_t maj = (a & b) ^ (a & cc) ^ (b & cc);
+    uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
     uint32_t t2 = S0 + maj;
-    h=g; g=f; f=e; e=d+t1; d=cc; cc=b; b=a; a=t1+t2;
+    hh=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
   }
-  c.h[0]+=a; c.h[1]+=b; c.h[2]+=cc; c.h[3]+=d;
-  c.h[4]+=e; c.h[5]+=f; c.h[6]+=g; c.h[7]+=h;
+  h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d;
+  h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=hh;
 }
 
-static void ctx_update(Ctx& c, const uint8_t* d, size_t len) {
-  c.total += len;
+void Sha256::begin() {
+  h_[0]=0x6a09e667u; h_[1]=0xbb67ae85u; h_[2]=0x3c6ef372u; h_[3]=0xa54ff53au;
+  h_[4]=0x510e527fu; h_[5]=0x9b05688cu; h_[6]=0x1f83d9abu; h_[7]=0x5be0cd19u;
+  total_ = 0; n_ = 0;
+}
+
+void Sha256::update(const uint8_t* d, size_t len) {
+  total_ += len;
   while (len) {
-    size_t take = 64 - c.n;
+    size_t take = 64 - n_;
     if (take > len) take = len;
-    memcpy(c.buf + c.n, d, take);
-    c.n += take; d += take; len -= take;
-    if (c.n == 64) { ctx_block(c, c.buf); c.n = 0; }
+    memcpy(buf_ + n_, d, take);
+    n_ += take; d += take; len -= take;
+    if (n_ == 64) { sha_block(h_, buf_); n_ = 0; }
   }
 }
 
-static void ctx_final(Ctx& c, uint8_t out[32]) {
-  uint64_t bits = c.total * 8;
+void Sha256::finish(uint8_t out[32]) {
+  uint64_t bits = total_ * 8;
   uint8_t pad = 0x80, zero = 0;
-  ctx_update(c, &pad, 1);
-  while (c.n != 56) ctx_update(c, &zero, 1);
+  update(&pad, 1);
+  while (n_ != 56) update(&zero, 1);
   uint8_t lenbe[8];
   for (int i = 0; i < 8; i++) lenbe[i] = (uint8_t)(bits >> (56 - 8*i));
-  ctx_update(c, lenbe, 8);
+  update(lenbe, 8);
   for (int i = 0; i < 8; i++) {
-    out[4*i]   = (uint8_t)(c.h[i] >> 24);
-    out[4*i+1] = (uint8_t)(c.h[i] >> 16);
-    out[4*i+2] = (uint8_t)(c.h[i] >> 8);
-    out[4*i+3] = (uint8_t)(c.h[i]);
+    out[4*i]   = (uint8_t)(h_[i] >> 24);
+    out[4*i+1] = (uint8_t)(h_[i] >> 16);
+    out[4*i+2] = (uint8_t)(h_[i] >> 8);
+    out[4*i+3] = (uint8_t)(h_[i]);
   }
 }
 
 void sha256(const uint8_t* data, size_t len, uint8_t out[32]) {
-  Ctx c; ctx_init(c); ctx_update(c, data, len); ctx_final(c, out);
+  Sha256 s; s.update(data, len); s.finish(out);
 }
 
 static void hmac_keys(const uint8_t* key, size_t key_len, uint8_t ipad[64], uint8_t opad[64]) {
@@ -93,18 +86,17 @@ static void hmac_keys(const uint8_t* key, size_t key_len, uint8_t ipad[64], uint
   for (int i = 0; i < 64; i++) { ipad[i] = k[i] ^ 0x36; opad[i] = k[i] ^ 0x5c; }
 }
 
-//两部分 сообщения: m1 || m2 (m2 может быть nullptr)
 static void hmac_run(const uint8_t ipad[64], const uint8_t opad[64],
                      const uint8_t* m1, size_t l1,
                      const uint8_t* m2, size_t l2, uint8_t out[32]) {
   uint8_t inner[32], tmp[32];
-  Ctx c;
-  ctx_init(c); ctx_update(c, ipad, 64);
-  if (l1) ctx_update(c, m1, l1);
-  if (l2) ctx_update(c, m2, l2);
-  ctx_final(c, inner);
-  ctx_init(c); ctx_update(c, opad, 64); ctx_update(c, inner, 32);
-  ctx_final(c, tmp);
+  Sha256 s;
+  s.begin(); s.update(ipad, 64);
+  if (l1) s.update(m1, l1);
+  if (l2) s.update(m2, l2);
+  s.finish(inner);
+  s.begin(); s.update(opad, 64); s.update(inner, 32);
+  s.finish(tmp);
   memcpy(out, tmp, 32);   // tmp отдельно: out может алиасить m1
 }
 
