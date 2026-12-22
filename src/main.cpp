@@ -85,6 +85,7 @@ void loop() {
 
   if (cfg_take_dirty()) { hal_flash_lock(); cfg_save(); hal_flash_unlock(); }
   http_ws_poll();
+  ota_mgr_poll(millis());
 
   {
     StateSnapshot s = state_get();
@@ -103,17 +104,17 @@ void loop() {
     auto n = net_status();
     auto o = ota_status();
     Serial.printf("fsm=%u mode=%u Tb=%.2f tgt=%.1f gas=%d pump=%d faults=0x%08lX "
-                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s ap=%d heap=%lu | ota pend=%d att=%lu/%lu ok=%d keys=%u\n",
+                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s ap=%d heap=%lu | ota ph=%u pend=%d att=%lu/%lu keys=%u\n",
       (unsigned)s.fsm, (unsigned)s.mode, s.t_boiler, s.cool_target, s.gas, s.pump,
       (unsigned long)s.faults,
       (unsigned long)s.gas_cycles, (unsigned long)s.pump_cycles,
       sd.history_enabled, (unsigned long)sd.raw_count,
       n.sta_connected, n.ip, n.ap_active,
       (unsigned long)ESP.getFreeHeap(),
-      o.pending, (unsigned long)o.attempts, (unsigned long)o.max_attempts,
-      o.health_confirmed, o.pubkey_count);
+      o.phase, o.pending, (unsigned long)o.attempts, (unsigned long)o.max_attempts,
+      o.pubkey_count);
     if (sd.last_error[0]) Serial.printf("[SD] %s\n", sd.last_error);
-    if (o.last_error[0]) Serial.printf("[OTA] %s\n", o.last_error);
+    if (o.error_code[0]) Serial.printf("[OTA] %s\n", o.error_code);
   }
   vTaskDelay(pdMS_TO_TICKS(50));
 }

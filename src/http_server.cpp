@@ -704,6 +704,14 @@ static void h_root(AsyncWebServerRequest* req) {
   req->send(200, "text/html; charset=utf-8", html);
 }
 
+bool http_auth(AsyncWebServerRequest* req, bool need_csrf) {
+  return auth(req, need_csrf) != nullptr;
+}
+
+void http_send_err(AsyncWebServerRequest* req, int code, const char* err, const char* msg) {
+  send_err(req, code, err, msg);
+}
+
 void http_init() {
   ensure_admin();
   s_ws.onEvent(on_ws_event);
@@ -750,6 +758,8 @@ void http_init() {
   s_srv.on("/api/v1/config/export", HTTP_GET, h_config_export);
   s_srv.on("/api/v1/config/factory-reset", HTTP_POST, h_config_factory);
   s_srv.on("/", HTTP_GET, h_root);
+
+  http_register_ota(s_srv);
 
   s_srv.onNotFound([](AsyncWebServerRequest* req) {
     send_err(req, 404, "E_NOTFOUND", "not found");
