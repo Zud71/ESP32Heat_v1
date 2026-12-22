@@ -1,283 +1,684 @@
 openapi: 3.0.3
 info:
   title: ESP32Heat Local API
-  version: 1.0.0
+  version: 0.1.0
   description: |
-    Локальный REST API устройства. Все пути /api/v1.
-    Мутации требуют cookie sid + заголовок X-CSRF-Token.
-    Секреты writeOnly, в ответах маскируются "***".
-    Конфиг описан docs/config.schema.json (JSON Schema 2020-12).
+    Локальный API устройства. База: /api/v1.
+
+    СТАТУС: документ описывает ТОЛЬКО реализованные эндпоинты.
+    Планируемые, но ещё не реализованные: /ota/url, /sensors/*, /history,
+    /events, /logs, /mqtt, /gsm, /time, /schedule.
+
+    Аутентификация: cookie sid (HttpOnly, SameSite=Strict).
+    Мутации дополнительно требуют заголовок X-CSRF-Token из ответа /auth/login.
+    Секреты в ответах маскируются "***".
+
+    Конфигурация описана docs/config.schema.json (JSON Schema 2020-12).
+    /config покрывает ключи из core_cfg_map.h; остальные ключи схемы
+    пока не применяются прошивкой.
 servers:
   - url: http://{host}/api/v1
-    variables: {host: {default: esp32heat.local}}
-security: [{sessionCookie: []}]
-tags: [Auth, System, State, Config, Sensors, Control, History, Events, Logs, OTA, Test, Net, MQTT, GSM, Time, Schedule]
+    variables:
+      host:
+        default: esp32heat.local
+security:
+  - sessionCookie: []
+tags: [Auth, System, State, Net, Control, Config, OTA]
+
 x-websocket:
   path: /api/v1/ws
-  subprotocol: esp32heat.v1
-  client_messages:
-    - {type: subscribe, topics: [state, events, logs]}
-    - {type: ping}
+  auth: cookie sid на upgrade; без валидной сессии соединение закрывается
   server_messages:
-    - {type: state, ts: epoch_ms, data: State}
-    - {type: event, data: Event}
-    - {type: log, line: string}
-    - {type: pong}
-  rate: state 1 Гц, event по факту, log по факту
+    - type: state
+      period_ms: 1000
+      data: State
+    - type: event
+      on: изменение маски аварий
+      data: { code: string, state: active|cleared }
+
+x-error-codes:
+  - E_AUTH            # 401 нет/просрочена сессия, неверный CSRF или логин
+  - E_RATE            # 429 более 5 попыток входа в минуту с одного IP
+  - E_BAD             # 400 невалидное тело/значение
+  - E_INVARIANT       # 400 нарушены перекрёстные ограничения конфига
+  - E_LOCAL_ONLY      # 403 действие доступно только локально (MAINT)
+  - E_BUSY            # 409 занято (сканирование, загрузка OTA)
+  - E_NOTFOUND        # 404
+  - E_NOT_MAINT       # 409 OTA вне режима обслуживания
+  - E_HEAT_ACTIVE     # 409 OTA при активном нагреве
+  - E_FAULT_ACTIVE    # 409 OTA при активных авариях
+  - E_NO_SIG          # 400 отсутствует заголовок подписи
+  - E_SIG_ENCODING    # 400 base64 повреждён или длина не 108 байт
+  - E_SIG_SIZE        # 400 неверная длина конверта
+  - E_SIG_MAGIC       # 400 неверная сигнатура формата
+  - E_SIG_VERSION     # 400 неподдерживаемая версия конверта
+  - E_SIG_KEY_ID      # 403 ключ не встроен в прошивку (в т.ч. ключей нет)
+  - E_SIG_RESERVED    # 400 ненулевые зарезервированные байты
+  - E_SIG_IMAGE_SIZE  # 400 нулевой размер в манифесте
+  - E_SIZE_MISMATCH   # 400 размер тела не совпал с манифестом
+  - E_SIG_VERIFY      # 403 подпись Ed25519 не совпала
+  - E_TOO_BIG         # 409 образ больше OTA-раздела
+  - E_UPDATE_BEGIN    # 400 Update.begin отказал
+  - E_STREAM          # 400 переполнение/сбой потока
+  - E_FLASH_WRITE     # 400 запись во flash не удалась
+  - E_SHA_MISMATCH    # 400 фактический дайджест не совпал с подписанным
+  - E_UPDATE_END      # 400 Update.end отказал
+  - E_NOT_RECEIVING   # 400 операция вне фазы приёма
+
 paths:
   /auth/login:
     post:
-      tags: [Auth]; summary: Вход; operationId: login
+      tags: [Auth]
+      summary: Вход
+      operationId: login
       security: []
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/LoginReq'}}}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginReq' }
       responses:
-        '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/LoginResp'}}}}
-        '401': {$ref: '#/components/responses/Unauthorized'}
-        '429': {$ref: '#/components/responses/TooMany'}
+        '200':
+          description: OK, устанавливает cookie sid
+          headers:
+            Set-Cookie:
+              schema: { type: string, example: 'sid=...; HttpOnly; SameSite=Strict; Path=/' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResp' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/TooMany' }
+
   /auth/logout:
-    post: {tags: [Auth], summary: Выход, operationId: logout, security: [{sessionCookie: [], csrfHeader: []}], responses: {'204': {description: OK}}}
+    post:
+      tags: [Auth]
+      summary: Выход
+      operationId: logout
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        '204': { description: OK }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /auth/password:
     post:
-      tags: [Auth]; summary: Смена пароля; operationId: changePassword
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [old, new], properties: {old: {type: string}, new: {type: string, minLength: 8}}}}}}
-      responses: {'204': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}, '401': {$ref: '#/components/responses/Unauthorized'}}
-  /system/info:
-    get: {tags: [System], summary: Информация об устройстве, operationId: systemInfo, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/SystemInfo'}}}}}}
-  /system/health:
-    get: {tags: [System], summary: Здоровье, operationId: systemHealth, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Health'}}}}}}
-  /system/metrics:
-    get: {tags: [System], summary: Метрики, operationId: systemMetrics, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Metrics'}}}}}}
+      tags: [Auth]
+      summary: Смена пароля, все сессии сбрасываются
+      operationId: changePassword
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PasswordReq' }
+      responses:
+        '204': { description: OK }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /state:
-    get: {tags: [State], summary: Полный снапшот, operationId: getState, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/State'}}}}}}
-  /ws:
     get:
-      tags: [State]; summary: WebSocket телеметрии; operationId: ws
-      responses: {'101': {description: Switching Protocols, headers: {Sec-WebSocket-Protocol: {schema: {type: string, example: esp32heat.v1}}}}}
-  /config:
-    get: {tags: [Config], summary: Получить конфиг (секреты маскированы), operationId: getConfig, responses: {'200': {description: OK, headers: {ETag: {schema: {type: string}}}, content: {application/json: {schema: {$ref: '#/components/schemas/Config'}}}}}}
+      tags: [State]
+      summary: Полный снапшот состояния
+      operationId: getState
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/State' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /system/info:
+    get:
+      tags: [System]
+      summary: Информация об устройстве
+      operationId: systemInfo
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SystemInfo' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /system/health:
+    get:
+      tags: [System]
+      summary: Здоровье
+      operationId: systemHealth
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Health' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /system/metrics:
+    get:
+      tags: [System]
+      summary: Метрики и счётчики ресурса
+      operationId: systemMetrics
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Metrics' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /net/status:
+    get:
+      tags: [Net]
+      summary: Состояние сети
+      operationId: netStatus
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NetStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /net/wifi:
+    get:
+      tags: [Net]
+      summary: Конфигурация Wi-Fi (пароль маскирован)
+      operationId: getWifi
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WifiCfg' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
     put:
-      tags: [Config]; summary: Merge конфига; operationId: putConfig
-      security: [{sessionCookie: [], csrfHeader: []}]
-      parameters: [{name: If-Match, in: header, schema: {type: string}}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Config'}}}}
-      responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/Config'}}}}, '400': {$ref: '#/components/responses/BadRequest'}, '409': {$ref: '#/components/responses/Conflict'}, '412': {$ref: '#/components/responses/PreconditionFailed'}}
-  /config/export:
-    post: {tags: [Config], summary: Экспорт JSON, operationId: exportConfig, security: [{sessionCookie: [], csrfHeader: []}], responses: {'200': {description: файл, content: {application/json: {schema: {$ref: '#/components/schemas/Config'}}}}}}
-  /config/import:
+      tags: [Net]
+      summary: Изменить Wi-Fi, применение немедленное
+      operationId: putWifi
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WifiCfg' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /net/wifi/scan:
     post:
-      tags: [Config]; summary: Импорт JSON; operationId: importConfig
-      security: [{sessionCookie: [], csrfHeader: []}]
-      parameters: [{name: partial, in: query, schema: {type: boolean, default: false}}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Config'}}}}
-      responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}
-  /config/factory-reset:
-    post: {tags: [Config], summary: Заводской сброс, operationId: factoryReset, security: [{sessionCookie: [], csrfHeader: []}], responses: {'202': {description: принято}, '409': {$ref: '#/components/responses/Conflict'}}}
-  /sensors:
-    get: {tags: [Sensors], summary: Список датчиков, operationId: getSensors, responses: {'200': {description: OK, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Sensor'}}}}}}}}
-  /sensors/scan:
-    post: {tags: [Sensors], summary: Поиск ROM 1-Wire, operationId: scanSensors, security: [{sessionCookie: [], csrfHeader: []}], responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ScanResp'}}}}}}
-  /sensors/bind:
-    put:
-      tags: [Sensors]; summary: Привязка роли/источника; operationId: bindSensor
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/BindReq'}}}}
-      responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}
-  /sensors/calibrate:
-    post:
-      tags: [Sensors]; summary: Offset пользователя; operationId: calibrateSensor
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CalibReq'}}}}
-      responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}
+      tags: [Net]
+      summary: Запустить сканирование (асинхронно)
+      description: Результат забирается через GET /net/wifi/scan.
+      operationId: wifiScanStart
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        '202':
+          description: Сканирование запущено
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Accepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    get:
+      tags: [Net]
+      summary: Результат сканирования
+      operationId: wifiScanResult
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WifiScan' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /control:
-    get: {tags: [Control], summary: Состояние управления, operationId: getControl, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ControlState'}}}}}}
+    get:
+      tags: [Control]
+      summary: Состояние управления и оверрайда
+      operationId: getControl
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ControlState' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
     put:
-      tags: [Control]; summary: Команда управления; operationId: putControl
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/ControlCmd'}}}}
-      responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/ControlState'}}}}, '409': {$ref: '#/components/responses/Conflict'}}
+      tags: [Control]
+      summary: Уставка/режим как runtime-оверрайд с TTL
+      description: |
+        Не персистится. ttl_s=0 означает бессрочно.
+        Команда применяется в следующем такте управления (1 Гц), поэтому 202.
+        MAINT через HTTP запрещён — только двойное нажатие кнопки.
+      operationId: putControl
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ControlCmd' }
+      responses:
+        '202':
+          description: Принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Accepted' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /control/stop:
-    post: {tags: [Control], summary: Аварийный STOP (priority 1), operationId: controlStop, security: [{sessionCookie: [], csrfHeader: []}], responses: {'200': {description: OK}}}
+    post:
+      tags: [Control]
+      summary: Немедленный STOP, газ гасится в обход min_on
+      description: Насос отрабатывает выбег pump.lag. Режим фиксируется OFF до явного CLEAR.
+      operationId: controlStop
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        '202':
+          description: Принято
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: boolean }
+                  mode: { type: string, example: 'OFF' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /control/ack:
     post:
-      tags: [Control]; summary: Квитирование; operationId: controlAck
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {content: {application/json: {schema: {type: object, properties: {code: {type: string, description: пусто = все доступные}}}}}}
-      responses: {'200': {description: OK}, '409': {$ref: '#/components/responses/Conflict'}}
+      tags: [Control]
+      summary: Квитирование снимаемых аварий
+      description: OVERTEMP снимается только при T ниже cool.alarm_clear; HEARTBEAT и SAFETY_MISMATCH не квитируются.
+      operationId: controlAck
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AckResult' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /control/override/clear:
-    post: {tags: [Control], summary: Сброс override -> AUTO, operationId: clearOverride, security: [{sessionCookie: [], csrfHeader: []}], responses: {'200': {description: OK}}}
-  /history:
+    post:
+      tags: [Control]
+      summary: Снять оверрайд, вернуть конфиг-режим
+      description: Локальный источник может снять STOP; HA и SMS — нет.
+      operationId: controlOverrideClear
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        '202':
+          description: Принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Accepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /config:
     get:
-      tags: [History]; summary: История с LTTB-даунсемплингом; operationId: getHistory
-      parameters:
-        - {$ref: '#/components/parameters/From'}
-        - {$ref: '#/components/parameters/To'}
-        - {$ref: '#/components/parameters/Fields'}
-        - {$ref: '#/components/parameters/MaxPoints'}
-      responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/HistoryResp'}}}}, '503': {$ref: '#/components/responses/SdAbsent'}}
-  /history/export.csv:
+      tags: [Config]
+      summary: Текущая конфигурация (плоские ключи)
+      operationId: getConfig
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Config' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Config]
+      summary: Частичное изменение конфигурации
+      description: |
+        Атомарно: применяется к копии, проверяются диапазоны и перекрёстные
+        инварианты, при ошибке ничего не записывается. Запись NVS отложена
+        в loop() под flash-lock.
+      operationId: putConfig
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Config' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /config/export:
     get:
-      tags: [History]; summary: Экспорт CSV; operationId: exportHistory
-      parameters: [{$ref: '#/components/parameters/From'}, {$ref: '#/components/parameters/To'}, {$ref: '#/components/parameters/Fields'}]
-      responses: {'200': {description: CSV, content: {text/csv: {schema: {type: string}}}}, '503': {$ref: '#/components/responses/SdAbsent'}}
-  /events:
-    get:
-      tags: [Events]; summary: Журнал событий; operationId: getEvents
-      parameters:
-        - {name: level, in: query, schema: {type: string, enum: [INFO, WARN, FAULT, CRIT]}}
-        - {$ref: '#/components/parameters/From'}
-        - {$ref: '#/components/parameters/Limit'}
-      responses: {'200': {description: OK, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Event'}}}}}}
-  /logs:
-    get: {tags: [Logs], summary: RAM-кольцо консоли, operationId: getLogs, responses: {'200': {description: OK, content: {application/json: {schema: {type: object, properties: {lines: {type: array, items: {type: string}}}}}}}}}
+      tags: [Config]
+      summary: Выгрузить конфигурацию файлом
+      operationId: exportConfig
+      responses:
+        '200':
+          description: JSON-файл
+          headers:
+            Content-Disposition:
+              schema: { type: string, example: 'attachment; filename=esp32heat-config.json' }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Config' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /config/import:
+    post:
+      tags: [Config]
+      summary: Загрузить конфигурацию (те же правила, что у PUT)
+      operationId: importConfig
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Config' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Ok' } } } }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  /config/factory-reset:
+    post:
+      tags: [Config]
+      summary: Заводской сброс
+      operationId: factoryReset
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      responses:
+        '202':
+          description: Принято
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Accepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
   /ota/upload:
     post:
-      tags: [OTA]; summary: Прошивка multipart (только MAINT); operationId: otaUpload
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {multipart/form-data: {schema: {type: object, required: [firmware, signature], properties: {firmware: {type: string, format: binary}, signature: {type: string, format: binary}, sha256: {type: string}}}}}}
-      responses: {'202': {description: принято}, '409': {$ref: '#/components/responses/Conflict'}, '400': {$ref: '#/components/responses/BadRequest'}}
-  /ota/url:
-    post:
-      tags: [OTA]; summary: Прошивка по URL; operationId: otaUrl
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [url, signature_url], properties: {url: {type: string}, signature_url: {type: string}}}}}}
-      responses: {'202': {description: принято}, '409': {$ref: '#/components/responses/Conflict'}}
+      tags: [OTA]
+      summary: Загрузка образа прошивки
+      description: |
+        Тело — сырой образ (application/octet-stream).
+        Подпись — заголовок X-OTA-Sig, base64 от 108-байтового конверта
+        (см. lib/ota_guard/ota_sig.h и tools/ota_sign.py).
+
+        Порядок проверок: формат конверта -> Ed25519 над манифестом ->
+        политика допуска -> запись во flash -> сверка SHA-256.
+        Неаутентичный образ во flash не попадает.
+
+        Требования: режим MAINTENANCE (двойное нажатие кнопки), нагрев
+        выключен, аварий нет, размер не больше OTA-раздела, ключ встроен.
+        При успехе устройство перезагружается через 2 секунды.
+      operationId: otaUpload
+      security: [{ sessionCookie: [], csrfHeader: [] }]
+      parameters:
+        - name: X-OTA-Sig
+          in: header
+          required: true
+          schema: { type: string, description: base64, 144 символа для 108 байт }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        '200':
+          description: Образ принят и активирован
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: boolean }
+                  size: { type: integer, format: int64 }
+                  restart_in_ms: { type: integer, example: 2000 }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
   /ota/status:
-    get: {tags: [OTA], summary: Статус OTA, operationId: otaStatus, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OtaStatus'}}}}}}
-  /test/relay:
-    post:
-      tags: [Test]; summary: Тест реле (SERVICE_TEST только локально); operationId: testRelay
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TestReq'}}}}
-      responses: {'202': {description: принято}, '409': {$ref: '#/components/responses/Conflict'}}
-  /test/status:
-    get: {tags: [Test], summary: Статус теста, operationId: testStatus, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OtaStatus'}}}}}}
-  /net/wifi:
-    get: {tags: [Net], summary: Wi-Fi конфиг, operationId: getWifi, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/WifiCfg'}}}}}}
-    put: {tags: [Net], summary: Wi-Fi конфиг, operationId: putWifi, security: [{sessionCookie: [], csrfHeader: []}], requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/WifiCfg'}}}}, responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}}
-  /net/wifi/scan:
-    post: {tags: [Net], summary: Сканирование сетей, operationId: wifiScan, security: [{sessionCookie: [], csrfHeader: []}], responses: {'200': {description: OK, content: {application/json: {schema: {type: array, items: {type: object, properties: {ssid: {type: string}, rssi: {type: integer}, secure: {type: boolean}}}}}}}}}
-  /net/status:
-    get: {tags: [Net], summary: Статус сети, operationId: netStatus, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/NetStatus'}}}}}}
-  /mqtt:
-    get: {tags: [MQTT], summary: MQTT конфиг, operationId: getMqtt, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/MqttCfg'}}}}}}
-    put: {tags: [MQTT], summary: MQTT конфиг, operationId: putMqtt, security: [{sessionCookie: [], csrfHeader: []}], requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/MqttCfg'}}}}, responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}}
-  /mqtt/test:
-    post: {tags: [MQTT], summary: Тест подключения, operationId: mqttTest, security: [{sessionCookie: [], csrfHeader: []}], responses: {'200': {description: OK}}}
-  /gsm:
-    get: {tags: [GSM], summary: GSM конфиг, operationId: getGsm, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/GsmCfg'}}}}}}
-    put: {tags: [GSM], summary: GSM конфиг, operationId: putGsm, security: [{sessionCookie: [], csrfHeader: []}], requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/GsmCfg'}}}}, responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}}
-  /gsm/sms/test:
-    post:
-      tags: [GSM]; summary: Тестовая SMS; operationId: smsTest
-      security: [{sessionCookie: [], csrfHeader: []}]
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [to], properties: {to: {type: string}, text: {type: string, maxLength: 140}}}}}}
-      responses: {'202': {description: принято}, '409': {$ref: '#/components/responses/Conflict'}}
-  /time:
-    get: {tags: [Time], summary: Время, operationId: getTime, responses: {'200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/TimeCfg'}}}}}}
-    put: {tags: [Time], summary: Время/NTP/TZ, operationId: putTime, security: [{sessionCookie: [], csrfHeader: []}], requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/TimeCfg'}}}}, responses: {'200': {description: OK}}}
-  /schedule:
-    get: {tags: [Schedule], summary: Расписание, operationId: getSchedule, responses: {'200': {description: OK, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ScheduleItem'}}}}}}}}
-    put: {tags: [Schedule], summary: Расписание, operationId: putSchedule, security: [{sessionCookie: [], csrfHeader: []}], requestBody: {required: true, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/ScheduleItem'}}}}}, responses: {'200': {description: OK}, '400': {$ref: '#/components/responses/BadRequest'}}}
+    get:
+      tags: [OTA]
+      summary: Состояние OTA и boot-guard
+      operationId: otaStatus
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OtaStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
 components:
   securitySchemes:
-    sessionCookie: {type: apiKey, in: cookie, name: sid}
-    csrfHeader: {type: apiKey, in: header, name: X-CSRF-Token}
-  parameters:
-    From: {name: from, in: query, schema: {type: integer, format: int64, description: epoch_s}}
-    To: {name: to, in: query, schema: {type: integer, format: int64}}
-    Fields: {name: fields, in: query, schema: {type: string, example: "t_boiler,t_supply,t_return,t_room,t_out,gas,pump"}}
-    MaxPoints: {name: max_points, in: query, schema: {type: integer, minimum: 100, maximum: 5000, default: 1000}}
-    Limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: sid
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+
   responses:
-    BadRequest: {description: невалидные данные, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    Unauthorized: {description: не авторизован, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    Forbidden: {description: запрещено, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    NotFound: {description: не найдено, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    Conflict: {description: конфликт состояния/режима, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    PreconditionFailed: {description: ETag не совпал, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    TooMany: {description: rate limit, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    SdAbsent: {description: E_SD_ABSENT, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    BadRequest:
+      description: Невалидные данные
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Unauthorized:
+      description: Нет сессии или неверный CSRF
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: Запрещено (подпись, локальное действие)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: Конфликт состояния или режима
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    TooMany:
+      description: Превышен лимит попыток
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
   schemas:
     Error:
-      type: object; required: [code, message]
+      type: object
+      required: [code, message]
       properties:
-        code: {type: string, example: E_CONFIG_CORRUPT}
-        message: {type: string}
-        details: {type: object, additionalProperties: true}
-        request_id: {type: string}
-    LoginReq: {type: object, required: [user, pass], properties: {user: {type: string}, pass: {type: string}}}
-    LoginResp: {type: object, properties: {csrf: {type: string}, expires_in: {type: integer}, must_change_password: {type: boolean}}}
-    SystemInfo:
+        code: { type: string, example: E_BAD }
+        message: { type: string }
+
+    Ok:
       type: object
       properties:
-        device_id: {type: string}, name: {type: string}, fw_version: {type: string}, api_version: {type: string},
-        chip: {type: string}, cores: {type: integer}, freq_mhz: {type: integer}, flash_mb: {type: integer},
-        psram_mb: {type: integer}, reset_reason: {type: string}, uptime_s: {type: integer}, build_date: {type: string}
-    Health:
+        ok: { type: boolean }
+
+    Accepted:
       type: object
       properties:
-        ok: {type: boolean}, faults: {type: array, items: {type: string}}, sd: {type: string},
-        time_valid: {type: boolean}, heap_free: {type: integer}, heap_min: {type: integer}, control_jitter_ms: {type: integer}
-    Metrics:
+        accepted: { type: boolean }
+        started: { type: boolean, description: только для scan }
+
+    LoginReq:
+      type: object
+      required: [user, pass]
+      properties:
+        user: { type: string }
+        pass: { type: string }
+
+    LoginResp:
       type: object
       properties:
-        heap_free: {type: integer}, heap_min: {type: integer}, psram_free: {type: integer},
-        wifi_rssi: {type: integer}, mqtt_reconnects: {type: integer}, wifi_reconnects: {type: integer},
-        sd_errors: {type: integer}, relay_gas_cycles: {type: integer}, relay_pump_cycles: {type: integer},
-        relay_gas_hours: {type: number}, relay_pump_hours: {type: number}, wdt_resets: {type: integer}, brownouts: {type: integer}
+        csrf: { type: string }
+        expires_in: { type: integer, example: 86400 }
+        must_change_password: { type: boolean }
+
+    PasswordReq:
+      type: object
+      required: [old, new]
+      properties:
+        old: { type: string }
+        new: { type: string, minLength: 8 }
+
     State:
       type: object
       properties:
-        ts: {type: integer, format: int64}, mode: {type: string}, fsm: {type: string}, source: {type: string},
-        t_boiler: {type: number, nullable: true}, t_supply: {type: number, nullable: true}, t_return: {type: number, nullable: true},
-        t_room: {type: number, nullable: true}, t_out: {type: number, nullable: true}, t_int: {type: number},
-        room_setpoint: {type: number}, cool_target: {type: number}, pi_out: {type: number},
-        gas: {type: boolean}, pump: {type: boolean}, heat_permit: {type: boolean}, demand: {type: boolean},
-        mains: {type: boolean}, vbat: {type: number}, emf_mv: {type: number}, v_contact_mv: {type: number},
-        faults: {type: array, items: {type: string}}, override: {type: object, nullable: true},
-        net: {type: object, properties: {wifi: {type: string}, ip: {type: string}, rssi: {type: integer}, mqtt: {type: string}, gsm: {type: string}, csq: {type: integer}}}
-    Sensor:
-      type: object
-      properties:
-        id: {type: string}, role: {type: string}, source: {type: string}, name: {type: string},
-        value: {type: number, nullable: true}, raw: {type: number, nullable: true}, offset: {type: number},
-        valid: {type: boolean}, stale: {type: boolean}, age_s: {type: integer}, errors: {type: integer}, last_error: {type: string}
-    Event:
-      type: object
-      properties:
-        ts: {type: integer, format: int64}, code: {type: string}, severity: {type: string},
-        latch: {type: boolean}, state: {type: string, enum: [active, cleared, acked]}, message: {type: string}
-    HistoryResp:
-      type: object
-      properties:
-        from: {type: integer}, to: {type: integer}, fields: {type: array, items: {type: string}},
-        points: {type: array, items: {type: array, items: {type: number}}}, downsampled: {type: boolean}
-    Config: {type: object, additionalProperties: true, description: "См. docs/config.schema.json; секреты writeOnly маскируются"}
+        ts: { type: integer, format: int64, description: uptime в секундах, не epoch }
+        fsm: { type: integer, description: heat::FsmState ordinal }
+        t_boiler: { type: number }
+        t_supply: { type: number }
+        t_return: { type: number }
+        t_out: { type: number }
+        t_room: { type: number }
+        cool_target: { type: number }
+        pi_trim: { type: number }
+        gas: { type: boolean }
+        pump: { type: boolean }
+        mains: { type: boolean }
+        permit: { type: boolean }
+        permit_mask: { type: integer, format: int64 }
+        diag_available: { type: boolean }
+        flame: { type: boolean }
+        emf_mv: { type: number }
+        v_contact_mv: { type: number }
+        gas_cycles: { type: integer, format: int64 }
+        pump_cycles: { type: integer, format: int64 }
+        gas_hours: { type: number }
+        pump_hours: { type: number }
+        maint_left_s: { type: integer }
+        faults:
+          type: array
+          items: { type: string, example: E_BOILER_OVERTEMP }
+
     ControlState:
       type: object
       properties:
-        mode: {type: string}, source: {type: string}, room_setpoint: {type: number}, cool_setpoint: {type: number},
-        cool_target: {type: number}, fsm: {type: string}, gas: {type: boolean}, pump: {type: boolean},
-        override: {type: object, nullable: true, properties: {source: {type: string}, ttl_s: {type: integer}, expires_at: {type: integer}}},
-        faults: {type: array, items: {type: string}}
+        mode: { type: string, enum: [AUTO, MANUAL, OFF, SUMMER, MAINT] }
+        room_setpoint: { type: number }
+        cool_setpoint: { type: number }
+        cool_target: { type: number }
+        fsm: { type: integer }
+        gas: { type: boolean }
+        pump: { type: boolean }
+        permit: { type: boolean }
+        permit_mask: { type: integer, format: int64 }
+        override_active: { type: boolean }
+        override_left_s: { type: integer }
+        maint_left_s: { type: integer }
+        faults: { type: array, items: { type: string } }
+
     ControlCmd:
       type: object
+      description: Хотя бы одно поле обязательно
       properties:
-        mode: {type: string, enum: [AUTO, MANUAL, OFF, SUMMER, MAINT]}
-        source: {type: string, enum: [ROOM, COOLANT]}
-        room_setpoint: {type: number, minimum: 5, maximum: 30}
-        cool_setpoint: {type: number, minimum: 33, maximum: 85}
-        ttl_s: {type: integer, minimum: 0, maximum: 86400}
-        source_tag: {type: string, enum: [ui, ha, sms]}
-    BindReq: {type: object, required: [id, role, source], properties: {id: {type: string}, role: {type: string}, source: {type: string}, name: {type: string}, weight: {type: number}, ha_topic: {type: string}}}
-    CalibReq: {type: object, required: [id, offset], properties: {id: {type: string}, offset: {type: number, minimum: -10, maximum: 10}}}
-    ScanResp: {type: object, properties: {bus: {type: integer}, roms: {type: array, items: {type: string}}}}
-    OtaStatus: {type: object, properties: {state: {type: string, enum: [idle, uploading, verifying, flashing, pending_verify, success, failed, rollback]}, progress: {type: integer}, error: {type: string}}}
-    TestReq: {type: object, required: [relay, duration_s, confirm], properties: {relay: {type: string, enum: [gas, pump]}, duration_s: {type: integer, minimum: 1, maximum: 30}, confirm: {type: boolean, description: должно быть true}}}
-    WifiCfg: {type: object, properties: {ssid: {type: string}, pass: {type: string, writeOnly: true}, dhcp: {type: boolean}, ip: {type: string}, mask: {type: string}, gw: {type: string}, hostname: {type: string}}}
-    NetStatus: {type: object, properties: {sta: {type: string}, ip: {type: string}, rssi: {type: integer}, ap: {type: boolean}, ap_ssid: {type: string}, mdns: {type: string}, mqtt: {type: string}, gsm: {type: string}, csq: {type: integer}}}
-    MqttCfg: {type: object, properties: {enabled: {type: boolean}, host: {type: string}, port: {type: integer}, user: {type: string}, pass: {type: string, writeOnly: true}, prefix: {type: string}, interval: {type: integer}, discovery: {type: boolean}, stale: {type: integer}}}
-    GsmCfg: {type: object, properties: {enabled: {type: boolean}, sim_pin: {type: string, writeOnly: true}, secret: {type: string, writeOnly: true}, whitelist: {type: array, items: {type: string}}, rate_min: {type: integer}, rate_hour: {type: integer}, notify_power: {type: boolean}, notify_fault: {type: boolean}, quiet: {type: boolean}, allow_start: {type: boolean, readOnly: true, enum: [false]}}}
-    TimeCfg: {type: object, properties: {ntp1: {type: string}, ntp2: {type: string}, tz: {type: string}, rtc_en: {type: boolean}, epoch: {type: integer, readOnly: true}, valid: {type: boolean, readOnly: true}, source: {type: string, readOnly: true}}}
-    ScheduleItem: {type: object, required: [day, start, end, setpoint], properties: {day: {type: string, enum: ["*", mon, tue, wed, thu, fri, sat, sun]}, start: {type: string}, end: {type: string}, setpoint: {type: number, minimum: 5, maximum: 30}}}
+        mode: { type: string, enum: [AUTO, MANUAL, OFF, SUMMER] }
+        room_setpoint: { type: number, minimum: 5, maximum: 30 }
+        cool_setpoint: { type: number, minimum: 33, maximum: 85 }
+        ttl_s: { type: integer, minimum: 0, maximum: 86400 }
+
+    AckResult:
+      type: object
+      properties:
+        cleared: { type: array, items: { type: string } }
+        remaining: { type: array, items: { type: string } }
+
+    Config:
+      type: object
+      additionalProperties: true
+      description: |
+        Плоские ключи из docs/config.schema.json, например "room.setpoint",
+        "cool.hyst", "relay.min_on". Enum передаются строками.
+        "cfg.version" при записи игнорируется.
+
+    NetStatus:
+      type: object
+      properties:
+        sta: { type: string, enum: [connected, disconnected] }
+        ip: { type: string }
+        rssi: { type: integer }
+        ap: { type: boolean }
+        ap_ssid: { type: string }
+        ap_ip: { type: string }
+        ap_clients: { type: integer }
+        mdns: { type: string, example: esp32heat.local }
+
+    WifiCfg:
+      type: object
+      properties:
+        ssid: { type: string, maxLength: 32 }
+        pass: { type: string, writeOnly: true, description: в ответе "***" }
+        dhcp: { type: boolean }
+        ip: { type: string }
+        mask: { type: string }
+        gw: { type: string }
+        hostname: { type: string }
+
+    WifiScan:
+      type: object
+      properties:
+        busy: { type: boolean }
+        results:
+          type: array
+          items:
+            type: object
+            properties:
+              ssid: { type: string }
+              rssi: { type: integer }
+              secure: { type: boolean }
+
+    SystemInfo:
+      type: object
+      properties:
+        device_id: { type: string }
+        name: { type: string }
+        fw_version: { type: string }
+        api_version: { type: string, example: v1 }
+        chip: { type: string }
+        cores: { type: integer }
+        freq_mhz: { type: integer }
+        flash_mb: { type: integer }
+        psram_mb: { type: integer }
+        reset_reason: { type: integer }
+        uptime_s: { type: integer }
+        build_date: { type: string }
+
+    Health:
+      type: object
+      properties:
+        ok: { type: boolean }
+        faults: { type: array, items: { type: string } }
+        sd: { type: string, enum: [ok, error, absent] }
+        heap_free: { type: integer }
+        heap_min: { type: integer }
+
+    Metrics:
+      type: object
+      properties:
+        heap_free: { type: integer }
+        heap_min: { type: integer }
+        psram_free: { type: integer }
+        wifi_rssi: { type: integer }
+        wifi_reconnects: { type: integer }
+        sd_errors: { type: integer }
+        relay_gas_cycles: { type: integer, format: int64 }
+        relay_pump_cycles: { type: integer, format: int64 }
+        relay_gas_hours: { type: number }
+        relay_pump_hours: { type: number }
+        sessions: { type: integer }
+
+    OtaStatus:
+      type: object
+      properties:
+        phase: { type: integer, description: '0 IDLE, 1 RECEIVING, 2 VERIFYING, 3 ACTIVATED, 4 FAILED' }
+        received: { type: integer, format: int64 }
+        expected: { type: integer, format: int64 }
+        pending: { type: boolean, description: образ ещё не подтверждён }
+        attempts: { type: integer }
+        max_attempts: { type: integer }
+        health_confirmed: { type: boolean }
+        health_ticks: { type: integer }
+        pubkeys: { type: integer, description: 0 означает OTA выключен }
+        max_image_size: { type: integer, format: int64 }
+        restart_pending: { type: boolean }
+        rolled_back: { type: boolean }
+        error: { type: string }
