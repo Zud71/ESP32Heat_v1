@@ -12,6 +12,8 @@
 #include <string.h>
 #include <stdio.h>
 #include "../lib/crypto_util/crypto_util.h"
+#include "../lib/control_core/core_cfg_map.h"
+#include "../lib/control_core/core_cfg_meta.h"
 
 static AsyncWebServer s_srv(80);
 static AsyncWebSocket s_ws("/api/v1/ws");
@@ -19,13 +21,7 @@ static AsyncWebSocket s_ws("/api/v1/ws");
 static const uint32_t SESSION_TTL_MS = 24UL * 3600UL * 1000UL;
 static const uint32_t PBKDF2_ITER = 20000;
 
-struct Session {
-  char sid[33];
-  char csrf[33];
-  uint32_t ip;
-  uint32_t expires;
-  bool used;
-};
+struct Session { char sid[33]; char csrf[33]; uint32_t ip; uint32_t expires; bool used; };
 static Session s_sess[4];
 static portMUX_TYPE h_mux = portMUX_INITIALIZER_UNLOCKED;
 
@@ -221,7 +217,6 @@ static const char* fault_name(uint32_t bit) {
   }
 }
 
-// Принимает JsonObject: годится и для корня, и для вложенного "data".
 static void fill_state(JsonObject o, const StateSnapshot& s) {
   o["ts"] = millis() / 1000;
   o["fsm"] = (uint8_t)s.fsm;
@@ -296,7 +291,7 @@ void http_ws_poll() {
   }
 }
 
-// ---------------- обработчики ----------------
+// ---------------- auth handlers ----------------
 static void h_login(AsyncWebServerRequest* req, JsonVariant& json) {
   uint32_t ip = (uint32_t)req->client()->remoteIP();
   if (!rate_ok(ip)) { send_err(req, 429, "E_RATE", "too many login attempts"); return; }
@@ -349,6 +344,7 @@ static void h_password(AsyncWebServerRequest* req, JsonVariant& json) {
   req->send(204);
 }
 
+// ---------------- state / system ----------------
 static void h_state(AsyncWebServerRequest* req) {
   if (!auth(req, false)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
   JsonDocument doc;
@@ -409,6 +405,7 @@ static void h_metrics(AsyncWebServerRequest* req) {
   send_doc(req, doc);
 }
 
+// ---------------- net ----------------
 static void h_net_status(AsyncWebServerRequest* req) {
   if (!auth(req, false)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
   NetStatus n = net_status();
@@ -475,15 +472,7 @@ static void h_scan_get(AsyncWebServerRequest* req) {
   send_doc(req, doc);
 }
 
-static void h_root(AsyncWebServerRequest* req) {
-  String html =
-    "<!doctype html><meta charset=utf-8><title>ESP32Heat</title>"
-    "<h1>ESP32Heat</h1><p>Прошивка " + String(net_fw_version()) + "</p>"
-    "<p>API: <a href='/api/v1/state'>/api/v1/state</a> (требуется вход)</p>"
-    "<p>SPA появится в P1-d.</p>";
-  req->send(200, "text/html; charset=utf-8", html);
-}
-
+// ---------------- control ----------------
 static const char* mode_name(heat::Mode m) {
   switch (m) {
     case heat::Mode::AUTO:   return "AUTO";
@@ -500,7 +489,7 @@ static bool mode_from_name(const char* s, heat::Mode& out) {
   if (strcmp(s, "MANUAL") == 0) { out = heat::Mode::MANUAL; return true; }
   if (strcmp(s, "OFF") == 0)    { out = heat::Mode::OFF;    return true; }
   if (strcmp(s, "SUMMER") == 0) { out = heat::Mode::SUMMER; return true; }
-  return false;   // MAINT через HTTP запрещён (SAF-10: только локально)
+  return false;
 }
 
 static void h_control_get(AsyncWebServerRequest* req) {
@@ -596,6 +585,125 @@ static void h_control_clear(AsyncWebServerRequest* req) {
   req->send(202, "application/json", "{\"accepted\":true}");
 }
 
+// ---------------- config ----------------
+static void cfg_fill_json(JsonObject o, const heat::Config& cfg) {
+#define GF(j,ns,k,f,d) o[j] = cfg.f;
+  HEAT_CFG_F(GF) HEAT_CFG_U(GF) HEAT_CFG_C(GF) HEAT_CFG_B(GF)
+#undef GF
+#define GE(j,ns,k,f,d) o[j] = heat::cfg_enum_name(j, (uint8_t)cfg.f);
+  HEAT_CFG_E(GE)
+#undef GE
+  o["cfg.version"] = HEAT_CFG_VERSION;
+}
+
+static bool cfg_apply_one(heat::Config& cfg, const char* key, JsonVariantConst v,
+                          char* err, size_t errn) {
+  const heat::CfgMeta* m = heat::cfg_meta_find(key);
+  if (!m) { snprintf(err, errn, "unknown key: %s", key); return false; }
+
+  if (m->kind == 'F') {
+    if (!v.is<float>()) { snprintf(err, errn, "%s: number expected", key); return false; }
+    float x = v.as<float>();
+    if (x < m->min || x > m->max) { snprintf(err, errn, "%s: out of range", key); return false; }
+#define AF(j,ns,k,f,d) if (strcmp(key,j)==0) { cfg.f = x; return true; }
+    HEAT_CFG_F(AF)
+#undef AF
+  } else if (m->kind == 'U' || m->kind == 'C') {
+    if (!v.is<int>()) { snprintf(err, errn, "%s: integer expected", key); return false; }
+    int64_t x = v.as<int64_t>();
+    if (x < (int64_t)m->min || x > (int64_t)m->max) { snprintf(err, errn, "%s: out of range", key); return false; }
+#define AU(j,ns,k,f,d) if (strcmp(key,j)==0) { cfg.f = (uint32_t)x; return true; }
+    HEAT_CFG_U(AU)
+#undef AU
+#define AC(j,ns,k,f,d) if (strcmp(key,j)==0) { cfg.f = (uint8_t)x; return true; }
+    HEAT_CFG_C(AC)
+#undef AC
+  } else if (m->kind == 'B') {
+    if (!v.is<bool>()) { snprintf(err, errn, "%s: bool expected", key); return false; }
+    bool b = v.as<bool>();
+#define AB(j,ns,k,f,d) if (strcmp(key,j)==0) { cfg.f = b; return true; }
+    HEAT_CFG_B(AB)
+#undef AB
+  } else if (m->kind == 'E') {
+    if (!v.is<const char*>()) { snprintf(err, errn, "%s: string expected", key); return false; }
+    int idx = heat::cfg_enum_index(key, v.as<const char*>());
+    if (idx < 0) { snprintf(err, errn, "%s: bad enum value", key); return false; }
+#define AE(j,ns,k,f,d) if (strcmp(key,j)==0) { cfg.f = (decltype(cfg.f))idx; return true; }
+    HEAT_CFG_E(AE)
+#undef AE
+  }
+  snprintf(err, errn, "%s: not applicable", key);
+  return false;
+}
+
+static void h_config_get(AsyncWebServerRequest* req) {
+  if (!auth(req, false)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  JsonDocument doc;
+  cfg_fill_json(doc.to<JsonObject>(), g_cfg);
+  send_doc(req, doc);
+}
+
+static void h_config_export(AsyncWebServerRequest* req) {
+  if (!auth(req, false)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  JsonDocument doc;
+  cfg_fill_json(doc.to<JsonObject>(), g_cfg);
+  auto* r = req->beginResponseStream("application/json");
+  r->addHeader("Content-Disposition", "attachment; filename=esp32heat-config.json");
+  serializeJson(doc, *r);
+  req->send(r);
+}
+
+static void config_apply_request(AsyncWebServerRequest* req, JsonVariant& json) {
+  JsonObject o = json.as<JsonObject>();
+  heat::Config tmp = g_cfg;
+  char err[96] = {0};
+  bool any = false;
+  for (JsonPair kv : o) {
+    const char* key = kv.key().c_str();
+    if (strcmp(key, "cfg.version") == 0) continue;
+    if (!cfg_apply_one(tmp, key, kv.value(), err, sizeof(err))) {
+      send_err(req, 400, "E_BAD", err); return;
+    }
+    any = true;
+  }
+  if (!any) { send_err(req, 400, "E_BAD", "empty config"); return; }
+  if (!heat::cfg_validate(tmp)) {
+    send_err(req, 400, "E_INVARIANT", "config invariants violated"); return;
+  }
+  g_cfg = tmp;
+  cfg_reconfigure();
+  cfg_request_save();     // запись NVS делает loop() под flash-lock, не блокируя async_tcp
+  req->send(200, "application/json", "{\"ok\":true}");
+}
+
+static void h_config_put(AsyncWebServerRequest* req, JsonVariant& json) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  config_apply_request(req, json);
+}
+
+static void h_config_import(AsyncWebServerRequest* req, JsonVariant& json) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  config_apply_request(req, json);
+}
+
+static void h_config_factory(AsyncWebServerRequest* req) {
+  if (!auth(req, true)) { send_err(req, 401, "E_AUTH", "unauthorized"); return; }
+  hal_flash_lock();
+  cfg_factory_reset();
+  hal_flash_unlock();
+  cfg_reconfigure();
+  req->send(202, "application/json", "{\"accepted\":true}");
+}
+
+static void h_root(AsyncWebServerRequest* req) {
+  String html =
+    "<!doctype html><meta charset=utf-8><title>ESP32Heat</title>"
+    "<h1>ESP32Heat</h1><p>Прошивка " + String(net_fw_version()) + "</p>"
+    "<p>API: <a href='/api/v1/state'>/api/v1/state</a> (требуется вход)</p>"
+    "<p>SPA появится в P1-g.</p>";
+  req->send(200, "text/html; charset=utf-8", html);
+}
+
 void http_init() {
   ensure_admin();
   s_ws.onEvent(on_ws_event);
@@ -617,6 +725,14 @@ void http_init() {
   cput->setMethod(HTTP_PUT);
   s_srv.addHandler(cput);
 
+  auto* cfgput = new AsyncCallbackJsonWebHandler("/api/v1/config", h_config_put);
+  cfgput->setMethod(HTTP_PUT);
+  s_srv.addHandler(cfgput);
+
+  auto* cfgimp = new AsyncCallbackJsonWebHandler("/api/v1/config/import", h_config_import);
+  cfgimp->setMethod(HTTP_POST);
+  s_srv.addHandler(cfgimp);
+
   s_srv.on("/api/v1/auth/logout", HTTP_POST, h_logout);
   s_srv.on("/api/v1/state", HTTP_GET, h_state);
   s_srv.on("/api/v1/system/info", HTTP_GET, h_info);
@@ -630,6 +746,9 @@ void http_init() {
   s_srv.on("/api/v1/control/stop", HTTP_POST, h_control_stop);
   s_srv.on("/api/v1/control/ack", HTTP_POST, h_control_ack);
   s_srv.on("/api/v1/control/override/clear", HTTP_POST, h_control_clear);
+  s_srv.on("/api/v1/config", HTTP_GET, h_config_get);
+  s_srv.on("/api/v1/config/export", HTTP_GET, h_config_export);
+  s_srv.on("/api/v1/config/factory-reset", HTTP_POST, h_config_factory);
   s_srv.on("/", HTTP_GET, h_root);
 
   s_srv.onNotFound([](AsyncWebServerRequest* req) {

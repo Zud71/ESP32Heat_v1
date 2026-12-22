@@ -88,7 +88,15 @@ FsmState Fsm::step(const FsmIn& in, const Config& c, uint32_t now_ms) {
   if (in.maint_req) { go(FsmState::MAINT); return st; }
   if (st == FsmState::MAINT || st == FsmState::OTA) return st;
   if (in.frost) { go(FsmState::FROST); return st; }
-  if (in.mode_off_summer) { go(FsmState::OFF_SUMMER); return st; }
+
+  // Выключение режима не должно обрывать выбег насоса:
+  // из активных состояний сначала уходим в PUMP_LAG, и только потом в OFF_SUMMER.
+  if (in.mode_off_summer) {
+    if (st == FsmState::HEAT_ON || st == FsmState::FROST || st == FsmState::PUMP_LEAD) {
+      go(FsmState::PUMP_LAG); return st;
+    }
+    if (st != FsmState::PUMP_LAG) { go(FsmState::OFF_SUMMER); return st; }
+  }
   if (st == FsmState::OFF_SUMMER && !in.mode_off_summer) go(FsmState::STANDBY);
 
   uint32_t in_state = now_ms - entry_ms;
@@ -179,12 +187,29 @@ void Controller::external_gas_off(uint32_t now_ms) {
 
 void Controller::force_off(uint32_t now_ms) {
   if (guard_.on) {
-    guard_.set(false, now_ms);   // ставит last_off_ms -> min_off соблюдается при рестарте
+    guard_.set(false, now_ms);   // last_off_ms -> min_off соблюдается при рестарте
     gas_on_ms_ = 0;
   }
   ne_armed_ = false;
   mode_ = Mode::OFF;
   cfg_mode_seen_ = Mode::OFF;
+  // Насос оставляем на выбег: остаточное тепло надо снять.
+  fsm_.st = FsmState::PUMP_LAG;
+  fsm_.entry_ms = now_ms;
+}
+
+void Controller::reconfigure(const Config& c) {
+  pi_.kp = c.pi_kp;
+  pi_.ti = c.pi_ti;
+  pi_.db = c.pi_db;
+  pi_.out_min = -c.pi_trim;
+  pi_.out_max = c.pi_trim;
+  if (pi_.integ > pi_.out_max) pi_.integ = pi_.out_max;
+  if (pi_.integ < pi_.out_min) pi_.integ = pi_.out_min;
+  if (pi_.out > pi_.out_max) pi_.out = pi_.out_max;
+  if (pi_.out < pi_.out_min) pi_.out = pi_.out_min;
+  pi_.sat = false;
+  // fr_, guard_, fsm_, mode_ НЕ трогаем: правка настроек не должна снимать latch-аварии.
 }
 
 uint32_t Controller::ack(const Config& c, const ControlIn& in) {

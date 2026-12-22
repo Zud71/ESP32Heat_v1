@@ -162,10 +162,11 @@ public:
   uint32_t ack(const Config& c, const ControlIn& in);
   void latch(uint32_t bits) { fr_.latch(bits); }
   void external_gas_off(uint32_t now_ms);
-  // Ручной/аварийный STOP: гасит газ НЕМЕДЛЕННО, обходя min_on.
-  // Асимметрия намеренна: принудительное выключение безопасно для ресурса клапана.
-  // Аварийный бит НЕ ставится — это осознанная команда, а не отказ.
+  // Ручной/аварийный STOP: гасит газ НЕМЕДЛЕННО (обходит min_on),
+  // но оставляет насос на выбеге через PUMP_LAG. Аварийный бит не ставится.
   void force_off(uint32_t now_ms);
+  // Живое применение настроек PI без сброса аварий/guard/FSM.
+  void reconfigure(const Config& c);
   uint32_t faults() const { return fr_.active(); }
   bool gas_on() const { return guard_.on; }
   void set_mode(Mode m) { mode_ = m; cfg_mode_seen_ = m; }

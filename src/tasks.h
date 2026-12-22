@@ -14,7 +14,6 @@ struct StateSnapshot {
   uint32_t gas_cycles=0, pump_cycles=0;
   float gas_hours=0, pump_hours=0;
   uint32_t maint_left_s=0;
-  // runtime-управление
   heat::Mode mode = heat::Mode::AUTO;
   float room_setpoint=22, cool_setpoint=55;
   bool override_active=false;
@@ -26,6 +25,8 @@ extern TaskHandle_t g_ctrl_handle, g_safe_handle, g_sens_handle, g_diag_handle, 
 
 void cfg_load();
 void cfg_save();
+void cfg_request_save();
+void cfg_reconfigure();
 void cfg_factory_reset();
 bool cfg_take_dirty();
 void res_load();

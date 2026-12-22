@@ -86,6 +86,29 @@ void cfg_load() {
 }
 
 void cfg_save() { cfg_rw(true); }
+void cfg_request_save() { s_cfg_dirty = true; }
+
+// Применяет изменённый конфиг к драйверам БЕЗ сброса Controller:
+// latch-аварии, guard и FSM не должны обнуляться правкой настроек.
+void cfg_reconfigure() {
+  s_ctrl.reconfigure(g_cfg);
+
+  SensorsCfg sc;
+  sc.period_ms = g_cfg.ow_period * 1000;
+  sc.retry = g_cfg.ow_retry;
+  sc.fail_tries = g_cfg.boiler_fail_tries;
+  sc.stuck_ms = g_cfg.stuck_timeout * 1000;
+  sensors_configure(sc);
+
+  DiagCfg dc;
+  dc.v_closed_max = g_cfg.v_closed_max;
+  dc.v_open_min = g_cfg.v_open_min;
+  dc.emf_min = g_cfg.emf_min;
+  dc.contact_base = g_cfg.contact_base;
+  dc.contact_warn_x = g_cfg.contact_warn_x;
+  diag_configure(dc);
+}
+
 
 void cfg_factory_reset() {
   const char* ns[] = {"ctrl","room","cool","inner","relay","pump","wx","frost",

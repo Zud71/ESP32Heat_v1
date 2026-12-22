@@ -2,13 +2,30 @@
 
 namespace heat {
 
+bool command_allowed(const Override& cur, const ControlCommand& cmd, uint32_t now_ms) {
+  if (cmd.type == CmdType::NONE) return false;
+  if (!cur.active || cur.expired(now_ms)) return true;
+
+  // Возобновление после STOP — осознанное локальное действие.
+  // LOCAL (и выше) снимает STOP; HA и SMS не могут.
+  if (cmd.type == CmdType::CLEAR &&
+      cur.priority == (uint8_t)CmdSource::STOP &&
+      cmd.priority <= (uint8_t)CmdSource::LOCAL) {
+    return true;
+  }
+
+  return cmd.priority <= cur.priority;
+}
+
 Override apply_command(const Override& cur, const ControlCommand& cmd, uint32_t now_ms) {
+  if (!command_allowed(cur, cmd, now_ms)) return cur;
+
   switch (cmd.type) {
     case CmdType::SET: {
-      // Новый SET дополняет текущий активный оверрайд:
-      // команда "поставь температуру" не сбрасывает уже заданный режим.
+      // SET дополняет активный оверрайд: смена температуры не сбрасывает режим.
       Override o = (cur.active && !cur.expired(now_ms)) ? cur : Override{};
       o.active = true;
+      o.priority = cmd.priority;
       o.expires_ms = cmd.ttl_ms ? (now_ms + cmd.ttl_ms) : 0;
       if (cmd.ov.has_mode)    { o.has_mode = true;    o.mode = cmd.ov.mode; }
       if (cmd.ov.has_room_sp) { o.has_room_sp = true; o.room_sp = cmd.ov.room_sp; }
@@ -16,9 +33,9 @@ Override apply_command(const Override& cur, const ControlCommand& cmd, uint32_t 
       return o;
     }
     case CmdType::STOP: {
-      // STOP замещает оверрайд целиком: снятие уставок осознанное.
       Override o;
       o.active = true;
+      o.priority = (uint8_t)CmdSource::STOP;
       o.expires_ms = cmd.ttl_ms ? (now_ms + cmd.ttl_ms) : 0;
       o.has_mode = true;
       o.mode = Mode::OFF;
