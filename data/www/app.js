@@ -299,23 +299,106 @@ async function pollDevice() {
   } catch (e) { if (e.code === "E_AUTH") { S.csrf = null; render(); } }
 }
 
-function gauge(value, min, max, label, color) {
-  const v = clamp(value ?? min, min, max); const p = (v - min) / (max - min);
+function gaugeGeom(v, min, max) {
+  const val = clamp(v ?? min, min, max), p = (val - min) / (max - min);
   const a0 = -210, a1 = 30, a = a0 + (a1 - a0) * p;
-  const rad = d => d * Math.PI / 180;
-  const cx = 100, cy = 100, r = 78;
+  const rad = d => d * Math.PI / 180, cx = 100, cy = 100, r = 78;
   const pt = (ang, rr = r) => [cx + rr * Math.cos(rad(ang)), cy + rr * Math.sin(rad(ang))];
-  const arc = (s, e, rr = r) => { const [x0, y0] = pt(s, rr), [x1, y1] = pt(e, rr); return `M${x0} ${y0} A${rr} ${rr} 0 ${e - s > 180 ? 1 : 0} 1 ${x1} ${y1}`; };
+  const arc = (s, e, rr = r) => {
+    const [x0, y0] = pt(s, rr), [x1, y1] = pt(e, rr);
+    return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${rr} ${rr} 0 ${e - s > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+  };
   const [nx, ny] = pt(a, r - 14);
-  return `<svg class="gauge" viewBox="0 0 200 150" role="img" aria-label="${esc(label)} ${fmt(v)}">
-    <defs><linearGradient id="gg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${COLORS.pump}"/><stop offset=".5" stop-color="${COLORS.heat2 || "#ffb020"}"/><stop offset="1" stop-color="${COLORS.danger}"/></linearGradient></defs>
-    <path d="${arc(a0, a1)}" fill="none" stroke="var(--line)" stroke-width="14" stroke-linecap="round"/>
-    <path d="${arc(a0, a)}" fill="none" stroke="url(#gg)" stroke-width="14" stroke-linecap="round"/>
-    <line x1="${cx}" y1="${cy}" x2="${nx}" y2="${ny}" stroke="${color}" stroke-width="4" stroke-linecap="round"/>
-    <circle cx="${cx}" cy="${cy}" r="7" fill="${color}"/>
-    <text x="100" y="128" text-anchor="middle" fill="var(--text)" font-size="26" font-weight="800">${fmt(v)}</text>
+  return { val, full: arc(a0, a1), part: arc(a0, Math.max(a0 + 0.01, a)), nx, ny };
+}
+
+function gauge(value, min, max, label, color) {
+  const g = gaugeGeom(value, min, max);
+  return `<svg class="gauge" viewBox="0 0 200 150" data-gauge="1" role="img" aria-label="${esc(label)}">
+    <defs><linearGradient id="gg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${COLORS.pump}"/><stop offset=".5" stop-color="#ffb020"/><stop offset="1" stop-color="${COLORS.danger}"/></linearGradient></defs>
+    <path d="${g.full}" fill="none" stroke="var(--line)" stroke-width="14" stroke-linecap="round"/>
+    <path data-g="part" d="${g.part}" fill="none" stroke="url(#gg)" stroke-width="14" stroke-linecap="round"/>
+    <line data-g="needle" x1="100" y1="100" x2="${g.nx.toFixed(2)}" y2="${g.ny.toFixed(2)}" stroke="${color}" stroke-width="4" stroke-linecap="round"/>
+    <circle cx="100" cy="100" r="7" fill="${color}"/>
+    <text data-g="num" x="100" y="128" text-anchor="middle" fill="var(--text)" font-size="26" font-weight="800">${fmt(g.val)}</text>
     <text x="100" y="144" text-anchor="middle" fill="var(--muted)" font-size="11">${esc(label)}</text>
   </svg>`;
+}
+
+function updateGauges() {
+  const el = $("[data-gauge]"); if (!el) return;
+  const g = gaugeGeom(S.state?.t_boiler, 0, 95);
+  const part = el.querySelector('[data-g="part"]'); if (part) part.setAttribute("d", g.part);
+  const needle = el.querySelector('[data-g="needle"]');
+  if (needle) { needle.setAttribute("x2", g.nx.toFixed(2)); needle.setAttribute("y2", g.ny.toFixed(2)); }
+  const num = el.querySelector('[data-g="num"]'); if (num) num.textContent = fmt(g.val);
+}
+
+function bindMap() {
+  const st = S.state || {}, c = S.control || {}, i = S.info || {};
+  const online = S.mode === "demo" || S.wsOk || !!S.state;
+  const faults = st.faults || [];
+  return {
+    "top.conn": { text: `${online ? t("connected") : t("disconnected")} · ${S.wsOk ? t("ws") : t("polling")}` },
+    "top.dot": { cls: "dot " + (online ? "ok" : "bad") },
+    "top.mode": { text: c.mode || "AUTO" },
+    "top.gas": { text: st.gas ? t("on") : t("off"), color: st.gas ? COLORS.gas : "var(--dim)" },
+    "top.pump": { text: st.pump ? t("on") : t("off"), color: st.pump ? COLORS.pump : "var(--dim)" },
+    "ov.room": { text: fmt(st.t_room) },
+    "ov.sp": { text: fmt(c.room_setpoint) },
+    "ov.target": { text: fmt(st.cool_target) },
+    "ov.supply": { text: fmt(st.t_supply) },
+    "ov.return": { text: fmt(st.t_return) },
+    "ov.out": { text: fmt(st.t_out) },
+    "ov.relay": { text: `${st.gas ? "🔥" : "·"} ${st.pump ? "💧" : "·"}` },
+    "ov.fsm": { text: "FSM " + (FSM[st.fsm] || st.fsm) },
+    "ov.relaycard": { cls: "stat " + (st.gas ? "bad" : "ok") },
+    "ov.permit": { text: `${t("permit")}: ${st.permit ? t("on") : t("off")}`, cls: "tag " + (st.permit ? "ok" : "bad") },
+    "ov.emf": { text: fmt(st.emf_mv, 0) + " mV" },
+    "ov.vc": { text: fmt(st.v_contact_mv) + " mV" },
+    "ov.mask": { text: "0x" + (st.permit_mask || 0).toString(16) },
+    "ov.uptime": { text: (i.uptime_s || 0) + "s" },
+    "ct.mode": { text: c.mode || "AUTO" },
+    "ct.room": { text: fmt(c.room_setpoint) },
+    "ct.cool": { text: fmt(c.cool_setpoint) },
+    "ct.target": { text: fmt(c.cool_target) + " °C" },
+    "ct.fsm": { text: FSM[c.fsm] || String(c.fsm ?? "—") },
+    "ct.override": { text: c.override_active ? `${t("on")} · ${c.override_left_s}s` : t("off") },
+    "ct.maint": { text: c.maint_left_s ? c.maint_left_s + "s" : t("off") },
+    "ct.mask": { text: "0x" + (c.permit_mask || 0).toString(16) },
+    "ct.faultcount": { text: String(faults.length) }
+  };
+}
+
+function applyBinds() {
+  const m = bindMap();
+  $$("[data-bind]").forEach(el => {
+    const d = m[el.dataset.bind]; if (!d) return;
+    if (d.text !== undefined && el.textContent !== d.text) el.textContent = d.text;
+    if (d.cls !== undefined && el.className !== d.cls) el.className = d.cls;
+    if (d.color !== undefined && el.style.color !== d.color) el.style.color = d.color;
+  });
+  const mode = S.control?.mode;
+  $$("[data-modebtn]").forEach(b => {
+    const on = b.dataset.modebtn === mode;
+    b.classList.toggle("primary", on);
+  });
+  updateGauges();
+}
+
+function alertBannerHtml() {
+  const bad = (S.state?.faults || []).filter(f => FAULT_INFO[f]?.sev === "bad");
+  if (!bad.length) return "";
+  return `<div class="banner bad"><span class="dot bad"></span><b>${t("faults")}:</b> ${bad.map(faultTag).join(" ")}</div>`;
+}
+
+function faultListHtml() {
+  const f = S.state?.faults || [];
+  if (!f.length) return `<div class="empty">${t("none")}</div>`;
+  return `<div class="list">${f.map(code => {
+    const i = FAULT_INFO[code] || {};
+    return `<div class="item"><span class="dot ${i.sev || "warn"}"></span><div class="grow"><div class="title">${esc(S.lang === "ru" ? i.ru || code : i.en || code)}</div><div class="meta mono">${esc(code)}</div></div><button class="btn sm ghost" data-action="fault" data-code="${esc(code)}">${t("details")}</button></div>`;
+  }).join("")}</div>`;
 }
 
 function lineChart() {
@@ -348,13 +431,12 @@ function faultTag(code) {
 
 function shell() {
   if (S.mode === "device" && !S.csrf) return loginView();
-  const st = S.state || {};
   return `
   ${topbar()}
   <div class="layout">
     ${nav()}
-    <main class="main fade">${S.mode === "demo" ? `<div class="banner demo"><span class="dot info"></span><div class="grow"><b>${t("demo")}</b> · ${t("demoNote")}</div><button class="btn sm blue" data-action="connect">${t("connect")}</button></div>` : ""}
-      ${(st.faults || []).some(f => FAULT_INFO[f]?.sev === "bad") ? `<div class="banner bad"><span class="dot bad"></span><b>${t("faults")}:</b> ${(st.faults || []).map(faultTag).join(" ")}</div>` : ""}
+    <main class="main">${S.mode === "demo" ? `<div class="banner demo"><span class="dot info"></span><div class="grow"><b>${t("demo")}</b> · ${t("demoNote")}</div><button class="btn sm blue" data-action="connect">${t("connect")}</button></div>` : ""}
+      <div id="alertBanner">${alertBannerHtml()}</div>
       ${routeView()}
     </main>
     ${quickPanel()}
@@ -365,13 +447,13 @@ function shell() {
 }
 
 function topbar() {
-  const st = S.state || {}; const online = S.mode === "demo" || S.wsOk || !!S.state;
+  const m = bindMap();
   return `<header class="top">
     <div class="brand">${flameSvg(30)}<div>ESP32Heat<small>${esc(S.info?.name || "Boiler control")}</small></div></div>
-    <span class="pill"><span class="dot ${online ? "ok" : "bad"}"></span>${online ? t("connected") : t("disconnected")} · ${S.wsOk ? t("ws") : t("polling")}</span>
-    <span class="pill">${t("mode")} <b>${esc(S.control?.mode || st.mode || "AUTO")}</b></span>
-    <span class="pill">${t("gas")} <b style="color:${st.gas ? COLORS.gas : "var(--dim)"}">${st.gas ? t("on") : t("off")}</b></span>
-    <span class="pill">${t("pump")} <b style="color:${st.pump ? COLORS.pump : "var(--dim)"}">${st.pump ? t("on") : t("off")}</b></span>
+    <span class="pill"><span class="${m["top.dot"].cls}" data-bind="top.dot"></span><span data-bind="top.conn">${m["top.conn"].text}</span></span>
+    <span class="pill">${t("mode")} <b data-bind="top.mode">${m["top.mode"].text}</b></span>
+    <span class="pill">${t("gas")} <b data-bind="top.gas" style="color:${m["top.gas"].color}">${m["top.gas"].text}</b></span>
+    <span class="pill">${t("pump")} <b data-bind="top.pump" style="color:${m["top.pump"].color}">${m["top.pump"].text}</b></span>
     <div class="spacer"></div>
     <button class="iconbtn ${S.sound ? "on" : ""}" data-action="sound" title="${t("sound")}">${S.sound ? "🔊" : "🔇"}</button>
     <select id="lang" data-action="lang" style="width:auto;padding:6px 8px">
@@ -429,22 +511,22 @@ function routeView() {
 }
 
 function overview() {
-  const st = S.state || {}; const c = S.control || {};
+  const m = bindMap();
   return `
   <div class="hero">
-    <section class="card"><header><h2>${t("room")}</h2><span class="tag ${st.permit ? "ok" : "bad"}">${t("permit")}: ${st.permit ? t("on") : t("off")}</span></header><div class="body">
-      <div class="between"><div><div class="big" style="color:${COLORS.room}">${fmt(st.t_room)}<span class="u"> °C</span></div><div class="sub">${t("setpoint")}: <b>${fmt(c.room_setpoint)}</b> · ${t("target")}: <b>${fmt(st.cool_target)}</b> °C</div></div>
-      ${gauge(st.t_boiler, 0, 95, t("boiler"), COLORS.boiler)}</div>
+    <section class="card"><header><h2>${t("room")}</h2><span class="${m["ov.permit"].cls}" data-bind="ov.permit">${m["ov.permit"].text}</span></header><div class="body">
+      <div class="between"><div><div class="big" style="color:${COLORS.room}"><span data-bind="ov.room">${m["ov.room"].text}</span><span class="u"> °C</span></div><div class="sub">${t("setpoint")}: <b data-bind="ov.sp">${m["ov.sp"].text}</b> · ${t("target")}: <b data-bind="ov.target">${m["ov.target"].text}</b> °C</div></div>
+      ${gauge(S.state?.t_boiler, 0, 95, t("boiler"), COLORS.boiler)}</div>
       <div class="grid g4" style="margin-top:14px">
-        <div class="stat heat"><span class="k">${t("supply")}</span><span class="v">${fmt(st.t_supply)}</span><span class="u">°C</span></div>
-        <div class="stat pump"><span class="k">${t("return")}</span><span class="v">${fmt(st.t_return)}</span><span class="u">°C</span></div>
-        <div class="stat"><span class="k">${t("outdoor")}</span><span class="v" style="color:${COLORS.out}">${fmt(st.t_out)}</span><span class="u">°C</span></div>
-        <div class="stat ${st.gas ? "bad" : "ok"}"><span class="k">${t("gas")} / ${t("pump")}</span><span class="v">${st.gas ? "🔥" : "·"} ${st.pump ? "💧" : "·"}</span><span class="u">FSM ${FSM[st.fsm] || st.fsm}</span></div>
+        <div class="stat heat"><span class="k">${t("supply")}</span><span class="v" data-bind="ov.supply">${m["ov.supply"].text}</span><span class="u">°C</span></div>
+        <div class="stat pump"><span class="k">${t("return")}</span><span class="v" data-bind="ov.return">${m["ov.return"].text}</span><span class="u">°C</span></div>
+        <div class="stat"><span class="k">${t("outdoor")}</span><span class="v" style="color:${COLORS.out}" data-bind="ov.out">${m["ov.out"].text}</span><span class="u">°C</span></div>
+        <div class="${m["ov.relaycard"].cls}" data-bind="ov.relaycard"><span class="k">${t("gas")} / ${t("pump")}</span><span class="v" data-bind="ov.relay">${m["ov.relay"].text}</span><span class="u" data-bind="ov.fsm">${m["ov.fsm"].text}</span></div>
       </div>
     </div></section>
     <section class="card"><header><h2>${t("faults")}</h2><button class="btn sm" data-action="ack">${t("ack")}</button></header><div class="body">
-      ${(st.faults || []).length ? `<div class="list">${st.faults.map(f => { const i = FAULT_INFO[f] || {}; return `<div class="item"><span class="dot ${i.sev || "warn"}"></span><div class="grow"><div class="title">${esc(S.lang === "ru" ? i.ru || f : i.en || f)}</div><div class="meta mono">${esc(f)}</div></div><button class="btn sm ghost" data-action="fault" data-code="${esc(f)}">${t("details")}</button></div>`; }).join("")}</div>` : `<div class="empty">${t("none")}</div>`}
-      <div class="kv" style="margin-top:14px"><dt>EMF</dt><dd>${fmt(st.emf_mv, 0)} mV</dd><dt>V contact</dt><dd>${fmt(st.v_contact_mv)} mV</dd><dt>permit_mask</dt><dd>0x${(st.permit_mask || 0).toString(16)}</dd><dt>${t("uptime")}</dt><dd>${S.info?.uptime_s || 0}s</dd></div>
+      <div id="faultList">${faultListHtml()}</div>
+      <div class="kv" style="margin-top:14px"><dt>EMF</dt><dd data-bind="ov.emf">${m["ov.emf"].text}</dd><dt>V contact</dt><dd data-bind="ov.vc">${m["ov.vc"].text}</dd><dt>permit_mask</dt><dd data-bind="ov.mask">${m["ov.mask"].text}</dd><dt>${t("uptime")}</dt><dd data-bind="ov.uptime">${m["ov.uptime"].text}</dd></div>
     </div></section>
   </div>
   <section class="card"><header><h2>${t("chart")}</h2></header><div class="body" id="chart">${lineChart()}</div></section>
@@ -452,24 +534,24 @@ function overview() {
 }
 
 function controlView() {
-  const c = S.control || {};
+  const m = bindMap();
   return `<section class="card"><header><h2>${t("control")}</h2><span class="tag info">${t("live")}</span></header><div class="body">
     <div class="grid g3">
-      <div class="stat"><span class="k">${t("mode")}</span><span class="v" style="font-size:22px">${esc(c.mode)}</span></div>
-      <div class="stat heat"><span class="k">${t("setpoint")}</span><span class="v">${fmt(c.room_setpoint)}</span><span class="u">°C</span></div>
-      <div class="stat pump"><span class="k">${t("coolSet")}</span><span class="v">${fmt(c.cool_setpoint)}</span><span class="u">°C</span></div>
+      <div class="stat"><span class="k">${t("mode")}</span><span class="v" style="font-size:22px" data-bind="ct.mode">${m["ct.mode"].text}</span></div>
+      <div class="stat heat"><span class="k">${t("setpoint")}</span><span class="v" data-bind="ct.room">${m["ct.room"].text}</span><span class="u">°C</span></div>
+      <div class="stat pump"><span class="k">${t("coolSet")}</span><span class="v" data-bind="ct.cool">${m["ct.cool"].text}</span><span class="u">°C</span></div>
     </div>
     <div class="kv" style="margin-top:16px">
-      <dt>${t("target")}</dt><dd>${fmt(c.cool_target)} °C</dd><dt>FSM</dt><dd>${FSM[c.fsm] || c.fsm}</dd>
-      <dt>override</dt><dd>${c.override_active ? `${t("on")} · ${c.override_left_s}s` : t("off")}</dd>
-      <dt>MAINT</dt><dd>${c.maint_left_s ? c.maint_left_s + "s" : t("off")}</dd>
-      <dt>permit_mask</dt><dd>0x${(c.permit_mask || 0).toString(16)}</dd>
+      <dt>${t("target")}</dt><dd data-bind="ct.target">${m["ct.target"].text}</dd><dt>FSM</dt><dd data-bind="ct.fsm">${m["ct.fsm"].text}</dd>
+      <dt>override</dt><dd data-bind="ct.override">${m["ct.override"].text}</dd>
+      <dt>MAINT</dt><dd data-bind="ct.maint">${m["ct.maint"].text}</dd>
+      <dt>permit_mask</dt><dd data-bind="ct.mask">${m["ct.mask"].text}</dd>
     </div>
     <div class="row" style="margin-top:16px">
       <button class="btn danger" data-action="stop">⛔ ${t("stop")}</button>
       <button class="btn" data-action="ack">✓ ${t("ack")}</button>
       <button class="btn ghost" data-action="clearOverride">${t("clear")}</button>
-      ${MODES.map(m => `<button class="btn sm ${c.mode === m ? "primary" : ""}" data-action="mode" data-mode="${m}">${m}</button>`).join("")}
+      ${MODES.map(x => `<button class="btn sm ${S.control?.mode === x ? "primary" : ""}" data-action="mode" data-mode="${x}" data-modebtn="${x}">${x}</button>`).join("")}
     </div>
   </div></section>`;
 }
@@ -645,22 +727,35 @@ function renderToasts() {
 }
 
 let renderQueued = false;
+
 function render() {
   if (S.interacting) { renderQueued = true; return; }
   const app = $("#app"); const active = document.activeElement;
   const keep = active && active.dataset && active.dataset.keep ? { id: active.id, s: active.selectionStart, e: active.selectionEnd } : null;
   app.innerHTML = shell();
+  const main = $(".main");
+  if (main && S._lastRoute !== S.route) { main.classList.add("fade"); S._lastRoute = S.route; }
+  S._faultKey = (S.state?.faults || []).join(",");
+  applyBinds();
   renderToasts();
   if (keep && keep.id) { const el = document.getElementById(keep.id); if (el) { el.focus(); try { el.setSelectionRange(keep.s, keep.e); } catch {} } }
   renderQueued = false;
 }
-function renderTop() { const el = $(".top"); if (el) el.outerHTML = topbar(); }
+
+function renderTop() { applyBinds(); }
+
 function renderDynamic() {
   if (S.interacting) return;
+  applyBinds();
+  const key = (S.state?.faults || []).join(",");
+  if (key !== S._faultKey) {
+    S._faultKey = key;
+    const ab = $("#alertBanner"); if (ab) ab.innerHTML = alertBannerHtml();
+    const fl = $("#faultList"); if (fl) fl.innerHTML = faultListHtml();
+    const nv = $(".nav"); if (nv) nv.outerHTML = nav();
+  }
   const ch = $("#chart"); if (ch) ch.innerHTML = lineChart();
   const tl = $("#timeline"); if (tl) tl.innerHTML = timeline();
-  if (S.route === "overview" || S.route === "control") render();
-  else renderTop();
 }
 
 const debounce = (fn, ms) => { let h; return (...a) => { clearTimeout(h); h = setTimeout(() => fn(...a), ms); }; };

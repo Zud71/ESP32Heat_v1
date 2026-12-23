@@ -12,7 +12,6 @@ static heat::Controller s_ctrl;
 static heat::Override s_override;
 static heat::ControlCommand s_pending_cmd;
 static portMUX_TYPE cmd_mux = portMUX_INITIALIZER_UNLOCKED;
-static portMUX_TYPE f_mux = portMUX_INITIALIZER_UNLOCKED;
 static portMUX_TYPE st_mux = portMUX_INITIALIZER_UNLOCKED;
 static StateSnapshot st;
 static uint32_t s_cfg_ver = 1;
@@ -56,40 +55,6 @@ static void cfg_rw(bool save) {
   });
 }
 
-void cfg_load() {
-  s_cfg_ver_bad = false;
-  cfg_rw(false);
-  if (s_cfg_ver_bad || !heat::cfg_validate(g_cfg)) {
-    g_cfg = heat::Config{};
-    s_ctrl.latch(heat::F_CONFIG);
-    Serial.printf("[CFG] invalid (ver=%lu) -> defaults\n", (unsigned long)s_cfg_ver);
-    cfg_save();
-  }
-  { Preferences p; p.begin("room", false); if (p.isKey("fb")) p.remove("fb"); p.end(); }
-
-  s_ctrl.begin(g_cfg, millis());
-
-  SensorsCfg sc;
-  sc.period_ms = g_cfg.ow_period * 1000;
-  sc.retry = g_cfg.ow_retry;
-  sc.fail_tries = g_cfg.boiler_fail_tries;
-  sc.stuck_ms = g_cfg.stuck_timeout * 1000;
-  sensors_configure(sc);
-
-  DiagCfg dc;
-  dc.v_closed_max = g_cfg.v_closed_max;
-  dc.v_open_min = g_cfg.v_open_min;
-  dc.emf_min = g_cfg.emf_min;
-  dc.contact_base = g_cfg.contact_base;
-  dc.contact_warn_x = g_cfg.contact_warn_x;
-  diag_configure(dc);
-}
-
-void cfg_save() { cfg_rw(true); }
-void cfg_request_save() { s_cfg_dirty = true; }
-
-// Применяет изменённый конфиг к драйверам БЕЗ сброса Controller:
-// latch-аварии, guard и FSM не должны обнуляться правкой настроек.
 void cfg_reconfigure() {
   s_ctrl.reconfigure(g_cfg);
 
@@ -101,14 +66,26 @@ void cfg_reconfigure() {
   sensors_configure(sc);
 
   DiagCfg dc;
-  dc.v_closed_max = g_cfg.v_closed_max;
-  dc.v_open_min = g_cfg.v_open_min;
   dc.emf_min = g_cfg.emf_min;
-  dc.contact_base = g_cfg.contact_base;
-  dc.contact_warn_x = g_cfg.contact_warn_x;
   diag_configure(dc);
 }
 
+void cfg_load() {
+  s_cfg_ver_bad = false;
+  cfg_rw(false);
+  if (s_cfg_ver_bad || !heat::cfg_validate(g_cfg)) {
+    g_cfg = heat::Config{};
+    Serial.printf("[CFG] invalid (ver=%lu) -> defaults\n", (unsigned long)s_cfg_ver);
+    cfg_save();
+  }
+  { Preferences p; p.begin("room", false); if (p.isKey("fb")) p.remove("fb"); p.end(); }
+
+  s_ctrl.begin(g_cfg, millis());
+  cfg_reconfigure();
+}
+
+void cfg_save() { cfg_rw(true); }
+void cfg_request_save() { s_cfg_dirty = true; }
 
 void cfg_factory_reset() {
   const char* ns[] = {"ctrl","room","cool","inner","relay","pump","wx","frost",
@@ -117,6 +94,7 @@ void cfg_factory_reset() {
   g_cfg = heat::Config{};
   cfg_save();
   s_ctrl.begin(g_cfg, millis());
+  cfg_reconfigure();
   s_override = heat::Override{};
   Serial.println("[CFG] factory reset");
 }
@@ -157,6 +135,7 @@ static heat::ControlIn make_input(const SensorSnapshot& ss, const DiagSnapshot& 
   in.heartbeat_alive = hal_beat_age_ms() < 500;
   return in;
 }
+
 void control_task(void*) {
   esp_task_wdt_add(nullptr);
   uint8_t tick = 0;
@@ -168,7 +147,6 @@ void control_task(void*) {
     if (++tick >= 10) {
       tick = 0;
 
-      // 1) принять команду из очереди (/control, позже HA и SMS)
       {
         heat::ControlCommand cmd;
         portENTER_CRITICAL(&cmd_mux);
@@ -180,10 +158,8 @@ void control_task(void*) {
           s_override = heat::apply_command(s_override, cmd, now);
         }
       }
-      // 2) истёкший оверрайд снимаем
       if (s_override.expired(now)) s_override = heat::Override{};
 
-      // 3) эффективный конфиг = персистентный + оверрайд
       heat::Config eff = g_cfg;
       heat::apply_override(eff, s_override);
 
@@ -226,11 +202,11 @@ void control_task(void*) {
 
 void safety_task(void*) {
   esp_task_wdt_add(nullptr);
-  uint8_t mismatch = 0;
   for (;;) {
     uint32_t now = millis();
     bool hb = hal_beat_age_ms() < 500;
     if (!hb) s_ctrl.latch(heat::F_HEARTBEAT);
+
     if (hal_gas_read()) {
       SensorSnapshot ss = sensors_get();
       bool safe = ss.boiler_valid && hal_mains_present() &&
@@ -239,9 +215,8 @@ void safety_task(void*) {
       if (!safe) {
         hal_gas(false);
         s_ctrl.external_gas_off(now);
-        if (++mismatch >= 3) hal_hb_enable(false);
-      } else mismatch = 0;
-    } else mismatch = 0;
+      }
+    }
     hal_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(100));
   }
