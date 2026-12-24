@@ -10,7 +10,7 @@ static portMUX_TYPE d_mux = portMUX_INITIALIZER_UNLOCKED;
 static DiagSnapshot s_d;
 
 void diag_configure(const DiagCfg& c) { s_cfg = c; }
-void diag_set_gas_cmd(bool on) { s_gas_cmd = on; }   // сохраняется для будущих диагностик
+void diag_set_gas_cmd(bool on) { s_gas_cmd = on; }
 
 DiagSnapshot diag_get() {
   DiagSnapshot d;
@@ -19,14 +19,12 @@ DiagSnapshot diag_get() {
 }
 
 void diag_init() {
-  pinMode(pins::EMF_SENSE, INPUT);
-  // 0 dB: диапазон ~0..950 мВ. ЭДС 250..750 мВ попадает целиком, делитель не нужен.
-  analogSetPinAttenuation(pins::EMF_SENSE, ADC_0db);
+  // Аттенюация и настройка канала — в hal_init.
+  // Здесь ADC не читаем: все чтения сосредоточены в hal_tick_100ms.
 }
 
 void diag_task(void*) {
   esp_task_wdt_add(nullptr);
-  const int N = 64;
   for (;;) {
     if (hal_io_paused()) {
       esp_task_wdt_reset();
@@ -35,17 +33,11 @@ void diag_task(void*) {
     }
 
     DiagSnapshot d;
-    d.available = true;                 // внутренний ADC доступен всегда
-
-    uint32_t acc = 0;
-    for (int i = 0; i < N; i++) {
-      acc += analogReadMilliVolts(pins::EMF_SENSE);
-      delayMicroseconds(200);
-    }
-    d.emf_mv = (float)acc / (float)N;
+    d.available = true;
+    d.emf_mv = hal_emf_mv();
     d.flame = d.emf_mv > s_cfg.emf_min;
 
-    d.v_contact_mv = NAN;               // не измеряется -> в JSON null, в UI «—»
+    d.v_contact_mv = NAN;      // не измеряется -> JSON null, UI «—»
     d.welded = false;
     d.closed_ok = false;
     d.degraded = false;

@@ -87,12 +87,15 @@ static bool verify_hash(const char* pass, const char* stored) {
 
 static void ensure_admin() {
   Preferences p; p.begin("sys", false);
-  char stored[160];
-  size_t l = p.getString("phash", stored, sizeof(stored));
-  p.getString("user", s_user, sizeof(s_user));
+  char stored[160] = {0};
+
+  bool have_hash = p.isKey("phash");
+  if (have_hash) p.getString("phash", stored, sizeof(stored));
+  if (p.isKey("user")) p.getString("user", s_user, sizeof(s_user));
   if (s_user[0] == 0) strcpy(s_user, "admin");
-  s_must_change = p.getBool("pinit", false);
-  if (l < 10) {
+  s_must_change = p.isKey("pinit") ? p.getBool("pinit", false) : false;
+
+  if (!have_hash) {
     const char* alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
     size_t alen = strlen(alphabet);
     char pass[16];

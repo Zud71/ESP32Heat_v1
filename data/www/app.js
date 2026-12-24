@@ -300,7 +300,9 @@ async function pollDevice() {
 }
 
 function gaugeGeom(v, min, max) {
-  const val = clamp(v ?? min, min, max), p = (val - min) / (max - min);
+  const finite = Number.isFinite(v);
+  const val = finite ? clamp(v, min, max) : min;
+  const p = (val - min) / (max - min);
   const a0 = -210, a1 = 30, a = a0 + (a1 - a0) * p;
   const rad = d => d * Math.PI / 180, cx = 100, cy = 100, r = 78;
   const pt = (ang, rr = r) => [cx + rr * Math.cos(rad(ang)), cy + rr * Math.sin(rad(ang))];
@@ -309,18 +311,20 @@ function gaugeGeom(v, min, max) {
     return `M${x0.toFixed(2)} ${y0.toFixed(2)} A${rr} ${rr} 0 ${e - s > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
   };
   const [nx, ny] = pt(a, r - 14);
-  return { val, full: arc(a0, a1), part: arc(a0, Math.max(a0 + 0.01, a)), nx, ny };
+  return { val, finite, full: arc(a0, a1), part: arc(a0, Math.max(a0 + 0.01, a)), nx, ny };
 }
 
 function gauge(value, min, max, label, color) {
   const g = gaugeGeom(value, min, max);
+  const num = g.finite ? fmt(g.val) : "—";
+  const op = g.finite ? "1" : "0.25";
   return `<svg class="gauge" viewBox="0 0 200 150" data-gauge="1" role="img" aria-label="${esc(label)}">
     <defs><linearGradient id="gg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="${COLORS.pump}"/><stop offset=".5" stop-color="#ffb020"/><stop offset="1" stop-color="${COLORS.danger}"/></linearGradient></defs>
     <path d="${g.full}" fill="none" stroke="var(--line)" stroke-width="14" stroke-linecap="round"/>
-    <path data-g="part" d="${g.part}" fill="none" stroke="url(#gg)" stroke-width="14" stroke-linecap="round"/>
-    <line data-g="needle" x1="100" y1="100" x2="${g.nx.toFixed(2)}" y2="${g.ny.toFixed(2)}" stroke="${color}" stroke-width="4" stroke-linecap="round"/>
+    <path data-g="part" d="${g.part}" fill="none" stroke="url(#gg)" stroke-width="14" stroke-linecap="round" opacity="${op}"/>
+    <line data-g="needle" x1="100" y1="100" x2="${g.nx.toFixed(2)}" y2="${g.ny.toFixed(2)}" stroke="${color}" stroke-width="4" stroke-linecap="round" opacity="${op}"/>
     <circle cx="100" cy="100" r="7" fill="${color}"/>
-    <text data-g="num" x="100" y="128" text-anchor="middle" fill="var(--text)" font-size="26" font-weight="800">${fmt(g.val)}</text>
+    <text data-g="num" x="100" y="128" text-anchor="middle" fill="var(--text)" font-size="26" font-weight="800">${num}</text>
     <text x="100" y="144" text-anchor="middle" fill="var(--muted)" font-size="11">${esc(label)}</text>
   </svg>`;
 }
@@ -328,10 +332,17 @@ function gauge(value, min, max, label, color) {
 function updateGauges() {
   const el = $("[data-gauge]"); if (!el) return;
   const g = gaugeGeom(S.state?.t_boiler, 0, 95);
-  const part = el.querySelector('[data-g="part"]'); if (part) part.setAttribute("d", g.part);
+  const op = g.finite ? "1" : "0.25";
+  const part = el.querySelector('[data-g="part"]');
+  if (part) { part.setAttribute("d", g.part); part.setAttribute("opacity", op); }
   const needle = el.querySelector('[data-g="needle"]');
-  if (needle) { needle.setAttribute("x2", g.nx.toFixed(2)); needle.setAttribute("y2", g.ny.toFixed(2)); }
-  const num = el.querySelector('[data-g="num"]'); if (num) num.textContent = fmt(g.val);
+  if (needle) {
+    needle.setAttribute("x2", g.nx.toFixed(2));
+    needle.setAttribute("y2", g.ny.toFixed(2));
+    needle.setAttribute("opacity", op);
+  }
+  const num = el.querySelector('[data-g="num"]');
+  if (num) num.textContent = g.finite ? fmt(g.val) : "—";
 }
 
 function bindMap() {
@@ -402,18 +413,50 @@ function faultListHtml() {
 }
 
 function lineChart() {
-  const h = S.history.slice(-120); if (h.length < 2) return `<div class="empty">${t("waiting")}</div>`;
+  const h = S.history.slice(-120);
+  if (h.length < 2) return `<div class="empty">${t("waiting")}</div>`;
   const W = 720, H = 220, P = 34;
-  const series = [["tb", COLORS.boiler, t("boiler")], ["ts", COLORS.supply, t("supply")], ["tr", COLORS.return, t("return")], ["tout", COLORS.out, t("outdoor")], ["room", COLORS.room, t("room")]];
+  const series = [["tb", COLORS.boiler, t("boiler")], ["ts", COLORS.supply, t("supply")],
+                  ["tr", COLORS.return, t("return")], ["tout", COLORS.out, t("outdoor")],
+                  ["room", COLORS.room, t("room")]];
+
   let lo = Infinity, hi = -Infinity;
-  h.forEach(p => series.forEach(([k]) => { const v = p[k]; if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }));
-  if (!Number.isFinite(lo)) { lo = 0; hi = 100; } if (hi - lo < 5) { hi += 2.5; lo -= 2.5; }
+  h.forEach(p => series.forEach(([k]) => {
+    const v = p[k];
+    if (Number.isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  }));
+  if (!Number.isFinite(lo)) return `<div class="empty">${t("noData")}</div>`;
+  if (hi - lo < 5) { hi += 2.5; lo -= 2.5; }
+
   const x = i => P + i * (W - P - 10) / (h.length - 1);
   const y = v => H - 24 - (v - lo) / (hi - lo) * (H - 44);
-  const paths = series.map(([k, c]) => `<path d="${h.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(p[k] ?? lo).toFixed(1)}`).join(" ")}" fill="none" stroke="${c}" stroke-width="2.2" stroke-linejoin="round"/>`).join("");
-  const grid = [0, .25, .5, .75, 1].map(f => { const v = lo + (hi - lo) * f, yy = y(v); return `<line x1="${P}" y1="${yy}" x2="${W - 10}" y2="${yy}" stroke="var(--line)" stroke-dasharray="3 5"/><text x="${P - 6}" y="${yy + 4}" text-anchor="end" fill="var(--dim)" font-size="10">${fmt(v, 0)}</text>`; }).join("");
-  const last = h[h.length - 1];
-  const labels = series.map(([k, c, name]) => `<text x="${W - 8}" y="${y(last[k] ?? lo) + 4}" text-anchor="end" fill="${c}" font-size="11" font-weight="700">${name} ${fmt(last[k])}</text>`).join("");
+
+  // Пропуски (null/NaN) рвут линию, а не рисуют её по нижней границе.
+  const paths = series.map(([k, c]) => {
+    let d = "", pen = false;
+    h.forEach((p, i) => {
+      const v = p[k];
+      if (Number.isFinite(v)) {
+        d += `${pen ? "L" : "M"}${x(i).toFixed(1)} ${y(v).toFixed(1)} `;
+        pen = true;
+      } else pen = false;
+    });
+    return d ? `<path d="${d.trim()}" fill="none" stroke="${c}" stroke-width="2.2" stroke-linejoin="round"/>` : "";
+  }).join("");
+
+  const grid = [0, .25, .5, .75, 1].map(f => {
+    const v = lo + (hi - lo) * f, yy = y(v);
+    return `<line x1="${P}" y1="${yy}" x2="${W - 10}" y2="${yy}" stroke="var(--line)" stroke-dasharray="3 5"/>` +
+           `<text x="${P - 6}" y="${yy + 4}" text-anchor="end" fill="var(--dim)" font-size="10">${fmt(v, 0)}</text>`;
+  }).join("");
+
+  const labels = series.map(([k, c, name]) => {
+    let last = null;
+    for (let i = h.length - 1; i >= 0; i--) if (Number.isFinite(h[i][k])) { last = h[i][k]; break; }
+    if (last === null) return "";
+    return `<text x="${W - 8}" y="${y(last) + 4}" text-anchor="end" fill="${c}" font-size="11" font-weight="700">${name} ${fmt(last)}</text>`;
+  }).join("");
+
   return `<svg class="chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${paths}${labels}</svg>
   <div class="legend">${series.map(([k, c, name]) => `<span><i style="background:${c}"></i>${name}</span>`).join("")}</div>`;
 }

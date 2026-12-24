@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <math.h>
 
 enum class Role : uint8_t { NONE, BOILER, SUPPLY, RETURN, OUTDOOR, ROOM };
 
@@ -10,8 +11,10 @@ struct SensorsCfg {
   uint32_t stuck_ms = 1800000;
 };
 
+// NAN = значения нет (датчик отсутствует, показание отвергнуто или устарело).
+// 0.0 — валидная температура, поэтому как признак отсутствия не используется.
 struct SensorSnapshot {
-  float t_boiler=0, t_supply=0, t_return=0, t_out=0, t_room=0;
+  float t_boiler=NAN, t_supply=NAN, t_return=NAN, t_out=NAN, t_room=NAN;
   bool boiler_valid=false, supply_valid=false, return_valid=false, out_valid=false, room_valid=false;
   bool boiler_failed=false;
   uint32_t boiler_age_ms=0, room_age_ms=0, boiler_errors=0;

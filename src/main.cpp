@@ -26,6 +26,14 @@ static void toggle_maint() {
   control_enqueue(cmd);
 }
 
+// Форматирование температуры: NaN -> "---", иначе число.
+// Проверка v != v не требует math.h и не зависит от флагов оптимизации.
+static const char* tfmt(float v, char* buf, size_t n, int dec = 2) {
+  if (v != v) snprintf(buf, n, "---");
+  else snprintf(buf, n, "%.*f", dec, (double)v);
+  return buf;
+}
+
 void setup() {
   hal_safe_gpio_first();          // SAF-06: реле разомкнуты до любой инициализации
   Serial.begin(115200); delay(100);
@@ -103,10 +111,19 @@ void loop() {
     auto sd = storage_sd_status();
     auto n = net_status();
     auto o = ota_status();
-    Serial.printf("fsm=%u mode=%u Tb=%.2f tgt=%.1f gas=%d pump=%d faults=0x%08lX "
-                  "cyc=%lu/%lu sd=%d rec=%lu | sta=%d ip=%s ap=%d heap=%lu | ota ph=%u pend=%d att=%lu/%lu keys=%u\n",
-      (unsigned)s.fsm, (unsigned)s.mode, s.t_boiler, s.cool_target, s.gas, s.pump,
-      (unsigned long)s.faults,
+    char b1[12], b2[12], b3[12], b4[12], b5[12], b6[12];
+    Serial.printf("fsm=%u mode=%u Tb=%s Ts=%s Tr=%s room=%s out=%s tgt=%.1f emf=%s "
+                  "gas=%d pump=%d faults=0x%08lX cyc=%lu/%lu sd=%d rec=%lu | "
+                  "sta=%d ip=%s ap=%d heap=%lu | ota ph=%u pend=%d att=%lu/%lu keys=%u\n",
+      (unsigned)s.fsm, (unsigned)s.mode,
+      tfmt(s.t_boiler, b1, sizeof(b1)),
+      tfmt(s.t_supply, b2, sizeof(b2)),
+      tfmt(s.t_return, b3, sizeof(b3)),
+      tfmt(s.t_room,   b4, sizeof(b4)),
+      tfmt(s.t_out,    b5, sizeof(b5)),
+      s.cool_target,
+      tfmt(s.emf_mv, b6, sizeof(b6), 0),
+      s.gas, s.pump, (unsigned long)s.faults,
       (unsigned long)s.gas_cycles, (unsigned long)s.pump_cycles,
       sd.history_enabled, (unsigned long)sd.raw_count,
       n.sta_connected, n.ip, n.ap_active,
@@ -118,3 +135,4 @@ void loop() {
   }
   vTaskDelay(pdMS_TO_TICKS(50));
 }
+

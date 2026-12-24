@@ -9,30 +9,57 @@ static bool s_mains = false;
 static uint32_t s_mains_since = 0;
 static SemaphoreHandle_t s_flash_mux = nullptr;
 
+static float s_emf = 0.0f;
+static bool s_emf_primed = false;
+static float s_vbat = 0.0f;
+
 void hal_safe_gpio_first() {
   pinMode(pins::RELAY_GAS, OUTPUT);  digitalWrite(pins::RELAY_GAS, LOW);
   pinMode(pins::RELAY_PUMP, OUTPUT); digitalWrite(pins::RELAY_PUMP, LOW);
   pinMode(pins::OW_PWR_EN, OUTPUT);  digitalWrite(pins::OW_PWR_EN, LOW);
 }
 
+// Порядок важен: первое чтение подключает пин к ADC-шине,
+// только после этого analogSetPinAttenuation принимается.
+// pinMode (INPUT или ANALOG) здесь не нужен и мешает.
+static void adc_setup(int pin, adc_attenuation_t att) {
+  analogReadMilliVolts(pin);
+  analogSetPinAttenuation(pin, att);
+  analogReadMilliVolts(pin);
+}
+
 void hal_init() {
   s_flash_mux = xSemaphoreCreateMutex();
   analogReadResolution(12);
   pinMode(pins::BUTTON, INPUT_PULLUP);
-  pinMode(pins::MAINS, INPUT);
-  pinMode(pins::VBAT, INPUT);
+
+  adc_setup(pins::EMF_SENSE, ADC_0db);    // ~0..950 мВ, ЭДС 250..750 мВ
+  adc_setup(pins::MAINS, ADC_11db);       // ~0..3.1 В, делитель даёт 2.5 В
+  adc_setup(pins::VBAT, ADC_11db);
+
   ledcAttach(pins::BUZZER, 2000, 10);
   ledcWrite(pins::BUZZER, 0);
 
   esp_task_wdt_config_t twdt = {};
   twdt.timeout_ms = 5000; twdt.idle_core_mask = 0; twdt.trigger_panic = true;
-  esp_err_t e = esp_task_wdt_init(&twdt);
-  if (e == ESP_ERR_INVALID_STATE) esp_task_wdt_reconfigure(&twdt);
+  if (esp_task_wdt_reconfigure(&twdt) == ESP_ERR_INVALID_STATE) {
+    esp_task_wdt_init(&twdt);
+  }
 }
 
+// Единственная точка чтения ADC, вызывается только из control_task.
 void hal_tick_100ms() {
   hal_beat();
+
+  uint32_t acc = 0;
+  for (int i = 0; i < 4; i++) acc += analogReadMilliVolts(pins::EMF_SENSE);
+  float emf = (float)acc / 4.0f;
+  if (!s_emf_primed) { s_emf = emf; s_emf_primed = true; }
+  else s_emf += 0.05f * (emf - s_emf);      // EMA, постоянная ~2 с
+
   uint32_t mv = analogReadMilliVolts(pins::MAINS);
+  s_vbat = analogReadMilliVolts(pins::VBAT) * 2.0f / 1000.0f;
+
   bool now = s_mains ? (mv > 1200) : (mv > 1800);
   uint32_t t = millis();
   if (now != s_mains) {
@@ -45,12 +72,13 @@ void hal_gas(bool on)  { digitalWrite(pins::RELAY_GAS, on ? HIGH : LOW); }
 void hal_pump(bool on) { digitalWrite(pins::RELAY_PUMP, on ? HIGH : LOW); }
 bool hal_gas_read()    { return digitalRead(pins::RELAY_GAS) == HIGH; }
 
-// Счётчик живости задачи управления. Используется safety_monitor и OTA health-gate.
 void hal_beat() { uint32_t v = g_beat; g_beat = v + 1; g_beat_ms = millis(); }
 uint32_t hal_beat_age_ms() { return millis() - g_beat_ms; }
 
 bool hal_mains_present() { return s_mains; }
-float hal_vbat() { return analogReadMilliVolts(pins::VBAT) * 2.0f / 1000.0f; }
+float hal_vbat() { return s_vbat; }
+float hal_emf_mv() { return s_emf; }
+
 void hal_buzzer(bool on) { ledcWrite(pins::BUZZER, on ? 512 : 0); }
 void hal_wdt_reset() { esp_task_wdt_reset(); }
 void hal_flash_lock()   { if (s_flash_mux) xSemaphoreTake(s_flash_mux, portMAX_DELAY); }

@@ -50,7 +50,20 @@ static void get_str(Preferences& p, const char* k, char* dst, size_t n, const ch
 
 void net_load_cfg() {
   NetCfg d; cfg_defaults(d);
-  Preferences p; p.begin("net", true);
+  Preferences p; p.begin("net", false);   // read-write создаёт namespace
+
+  if (!p.isKey("host")) {
+    p.putString("ssid", "");
+    p.putString("pass", "");
+    p.putString("host", d.hostname);
+    p.putString("ip", d.ip);
+    p.putString("mask", d.mask);
+    p.putString("gw", d.gw);
+    p.putBool("dhcp", true);
+    p.putUInt("ap_fb_min", d.ap_fallback_min);
+    p.putUInt("ap_to", d.ap_timeout_s);
+  }
+
   get_str(p, "ssid", s_cfg.ssid, sizeof(s_cfg.ssid), "");
   get_str(p, "pass", s_cfg.pass, sizeof(s_cfg.pass), "");
   get_str(p, "host", s_cfg.hostname, sizeof(s_cfg.hostname), d.hostname);

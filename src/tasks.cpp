@@ -72,6 +72,21 @@ void cfg_reconfigure() {
 
 void cfg_load() {
   s_cfg_ver_bad = false;
+
+  // Чистая NVS: namespace'ы не существуют, чтение в read-only их не создаёт.
+  // Записываем дефолты один раз — дальше чтения находят ключи.
+  {
+    Preferences p;
+    p.begin("sys", false);
+    bool virgin = !p.isKey("cfgver");
+    p.end();
+    if (virgin) {
+      Serial.println("[CFG] чистая NVS -> записываю дефолты");
+      g_cfg = heat::Config{};
+      cfg_save();
+    }
+  }
+
   cfg_rw(false);
   if (s_cfg_ver_bad || !heat::cfg_validate(g_cfg)) {
     g_cfg = heat::Config{};

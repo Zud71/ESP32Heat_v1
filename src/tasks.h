@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include <math.h>
 #include "../lib/control_core/control_core.h"
 #include "../lib/control_core/override.h"
 #include "sensors.h"
@@ -7,8 +8,9 @@
 
 struct StateSnapshot {
   heat::FsmState fsm = heat::FsmState::BOOT;
-  float t_boiler=0, t_supply=0, t_return=0, t_out=0, t_room=0;
-  float cool_target=55, pi_trim=0, emf_mv=0, v_contact_mv=0;
+  // NAN = значения нет. В JSON уходит null, в UI «—», в логе «---».
+  float t_boiler=NAN, t_supply=NAN, t_return=NAN, t_out=NAN, t_room=NAN;
+  float cool_target=55, pi_trim=0, emf_mv=NAN, v_contact_mv=NAN;
   bool gas=false, pump=false, mains=false, permit=false, diag_available=false, flame=false;
   uint32_t permit_mask=0, faults=0;
   uint32_t gas_cycles=0, pump_cycles=0;
