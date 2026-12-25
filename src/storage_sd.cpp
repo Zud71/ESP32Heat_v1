@@ -16,6 +16,11 @@ static uint32_t s_epoch_base = 0;
 static uint32_t s_epoch_ms = 0;
 static uint32_t s_last_faults = 0;
 static uint32_t s_last_raw_ms = 0;
+static uint32_t s_last_mount_ms = 0;
+static uint8_t s_write_fails = 0;
+
+static const uint32_t MOUNT_RETRY_MS = 10000;
+static const uint8_t MAX_WRITE_FAILS = 3;
 
 static const char* RAW_PATH = "/hist/raw.bin";
 static const char* EVT_PATH = "/hist/events.bin";
@@ -64,12 +69,6 @@ void storage_sd_set_time(uint32_t epoch_s) {
 
 void storage_sd_configure(const StorageCfg& c) { s_cfg = c; }
 
-static bool card_present() {
-  // Типовой слот: CD замкнут на GND при вставленной карте.
-  // Если у вашего модуля инверсия — поменяйте сравнение.
-  return digitalRead(pins::SD_CD) == LOW;
-}
-
 static bool ring_ensure(const char* path, uint32_t magic, uint32_t rec_size, uint32_t capacity) {
   if (SD.exists(path)) {
     File f = SD.open(path, "r+");
@@ -77,10 +76,7 @@ static bool ring_ensure(const char* path, uint32_t magic, uint32_t rec_size, uin
     RingHeader h;
     bool ok = f.read((uint8_t*)&h, sizeof(h)) == sizeof(h);
     if (ok) ok = (h.magic == magic && h.version == 1 && h.rec_size == rec_size && h.capacity == capacity);
-    if (ok) {
-      uint32_t c = crc32_buf((const uint8_t*)&h, sizeof(h) - 4);
-      ok = (c == h.crc);
-    }
+    if (ok) ok = (crc32_buf((const uint8_t*)&h, sizeof(h) - 4) == h.crc);
     f.close();
     if (ok) return true;
   }
@@ -101,6 +97,19 @@ static bool ring_ensure(const char* path, uint32_t magic, uint32_t rec_size, uin
   return ok;
 }
 
+// Счётчик читается из заголовка: история переживает перезагрузку.
+static uint32_t ring_count(const char* path, uint32_t magic, uint32_t rec_size) {
+  File f = SD.open(path, "r");
+  if (!f) return 0;
+  RingHeader h;
+  bool ok = f.read((uint8_t*)&h, sizeof(h)) == sizeof(h);
+  f.close();
+  if (!ok) return 0;
+  if (h.magic != magic || h.rec_size != rec_size) return 0;
+  if (crc32_buf((const uint8_t*)&h, sizeof(h) - 4) != h.crc) return 0;
+  return h.count;
+}
+
 static bool ring_append(const char* path, uint32_t magic, const void* rec, uint32_t rec_size,
                         uint32_t* out_count) {
   File f = SD.open(path, "r+");
@@ -108,8 +117,7 @@ static bool ring_append(const char* path, uint32_t magic, const void* rec, uint3
   RingHeader h;
   if (f.read((uint8_t*)&h, sizeof(h)) != sizeof(h)) { f.close(); set_err("header read failed"); return false; }
   if (h.magic != magic || h.rec_size != rec_size || h.capacity == 0) { f.close(); set_err("header mismatch"); return false; }
-  uint32_t c = crc32_buf((const uint8_t*)&h, sizeof(h) - 4);
-  if (c != h.crc) { f.close(); set_err("header crc"); return false; }
+  if (crc32_buf((const uint8_t*)&h, sizeof(h) - 4) != h.crc) { f.close(); set_err("header crc"); return false; }
 
   uint32_t off = sizeof(RingHeader) + h.head * rec_size;
   if (!f.seek(off)) { f.close(); set_err("seek rec failed"); return false; }
@@ -133,8 +141,7 @@ static uint32_t ring_read_latest(const char* path, uint32_t magic, uint32_t rec_
   RingHeader h;
   if (f.read((uint8_t*)&h, sizeof(h)) != sizeof(h)) { f.close(); return 0; }
   if (h.magic != magic || h.rec_size != rec_size) { f.close(); return 0; }
-  uint32_t c = crc32_buf((const uint8_t*)&h, sizeof(h) - 4);
-  if (c != h.crc) { f.close(); return 0; }
+  if (crc32_buf((const uint8_t*)&h, sizeof(h) - 4) != h.crc) { f.close(); return 0; }
 
   uint32_t n = h.count < max ? h.count : max;
   uint32_t got = 0;
@@ -149,51 +156,71 @@ static uint32_t ring_read_latest(const char* path, uint32_t magic, uint32_t rec_
   return got;
 }
 
-static void mount_if_needed() {
-  bool present = card_present();
+static void unmount() {
+  SD.end();
   portENTER_CRITICAL(&st_mux);
-  s_st.card_present = present;
+  s_st.mounted = false;
+  s_st.card_present = false;
+  s_st.history_enabled = false;
+  s_st.raw_count = 0;
+  s_st.event_count = 0;
+  portEXIT_CRITICAL(&st_mux);
+}
+
+// Карты нет — это не ошибка: ошибку не пишем, счётчик write_errors не растим.
+static void mount_poll() {
+  if (s_st.mounted) return;
+  uint32_t now = millis();
+  if (s_last_mount_ms && now - s_last_mount_ms < MOUNT_RETRY_MS) return;
+  s_last_mount_ms = now;
+
+  portENTER_CRITICAL(&st_mux);
+  s_st.mount_attempts++;
   portEXIT_CRITICAL(&st_mux);
 
-  if (!present) {
-    if (s_st.mounted) {
-      SD.end();
-      portENTER_CRITICAL(&st_mux);
-      s_st.mounted = false; s_st.history_enabled = false;
-      portEXIT_CRITICAL(&st_mux);
-      set_err("card removed");
-    }
-    return;
-  }
-
-  if (s_st.mounted) return;
-
-  s_spi.begin(pins::SD_SCLK, pins::SD_MISO, pins::SD_MOSI, pins::SD_CS);
-  if (!SD.begin(pins::SD_CS, s_spi, 4000000)) {
-    set_err("SD.begin failed");
-    return;
-  }
-
+  SD.end();
+  if (!SD.begin(pins::SD_CS, s_spi, 4000000)) return;
   if (!SD.exists("/hist")) SD.mkdir("/hist");
 
   uint32_t cap = (s_cfg.raw_days * 86400UL) / s_cfg.interval_s;
   if (cap == 0) cap = 1;
   bool ok = ring_ensure(RAW_PATH, RAW_MAGIC, sizeof(RawRec), cap);
   ok = ring_ensure(EVT_PATH, EVT_MAGIC, sizeof(EventRec), s_cfg.event_cap) && ok;
+  if (!ok) { SD.end(); return; }
+
+  // Файловый I/O вне критической секции.
+  uint32_t rc = ring_count(RAW_PATH, RAW_MAGIC, sizeof(RawRec));
+  uint32_t ec = ring_count(EVT_PATH, EVT_MAGIC, sizeof(EventRec));
+  uint64_t tb = SD.totalBytes();
+  uint64_t ub = SD.usedBytes();
 
   portENTER_CRITICAL(&st_mux);
   s_st.mounted = true;
-  s_st.history_enabled = ok;
+  s_st.card_present = true;
+  s_st.history_enabled = true;
   s_st.raw_capacity = cap;
-  s_st.total_bytes = SD.totalBytes();
-  s_st.used_bytes = SD.usedBytes();
+  s_st.raw_count = rc;
+  s_st.event_count = ec;
+  s_st.total_bytes = tb;
+  s_st.used_bytes = ub;
   portEXIT_CRITICAL(&st_mux);
-  if (!ok) set_err("ring init failed");
+
+  s_write_fails = 0;
+  Serial.printf("[SD] карта смонтирована, записей в истории: %lu\n", (unsigned long)rc);
+}
+
+static void on_write_fail() {
+  if (++s_write_fails >= MAX_WRITE_FAILS) {
+    unmount();
+    s_last_mount_ms = millis();
+    Serial.println("[SD] записи не удаются (карта вынута?), размонтировано; повтор через 10 с");
+  }
 }
 
 void storage_sd_init() {
-  pinMode(pins::SD_CD, INPUT_PULLUP);
-  mount_if_needed();
+  s_spi.begin(pins::SD_SCLK, pins::SD_MISO, pins::SD_MOSI, pins::SD_CS);
+  s_last_mount_ms = 0;
+  mount_poll();
 }
 
 static void append_raw(const StateSnapshot& s) {
@@ -211,13 +238,15 @@ static void append_raw(const StateSnapshot& s) {
   r.flags = (s.permit ? 1 : 0) | (s.diag_available ? 2 : 0) | (s.flame ? 4 : 0);
   r.gas_cyc = s.gas_cycles; r.pump_cyc = s.pump_cycles;
   r.crc = crc32_buf((const uint8_t*)&r, sizeof(r) - 4);
+
   uint32_t cnt = 0;
-  if (ring_append(RAW_PATH, RAW_MAGIC, &r, sizeof(r), &cnt)) {
-    portENTER_CRITICAL(&st_mux);
-    s_st.raw_count = cnt;
-    s_st.used_bytes = SD.usedBytes();
-    portEXIT_CRITICAL(&st_mux);
-  }
+  if (!ring_append(RAW_PATH, RAW_MAGIC, &r, sizeof(r), &cnt)) { on_write_fail(); return; }
+  s_write_fails = 0;
+  uint64_t ub = SD.usedBytes();          // вне критической секции
+  portENTER_CRITICAL(&st_mux);
+  s_st.raw_count = cnt;
+  s_st.used_bytes = ub;
+  portEXIT_CRITICAL(&st_mux);
 }
 
 static void append_events(uint32_t faults) {
@@ -231,22 +260,26 @@ static void append_events(uint32_t faults) {
     e.uptime_s = millis() / 1000;
     e.bit = bit;
     e.state = (faults & bit) ? 1 : 0;
-    e.sev = 2;  // уточнение severity из errors.csv подключим при генерации UI
+    e.sev = 2;
     e.crc = crc32_buf((const uint8_t*)&e, sizeof(e) - 4);
     uint32_t cnt = 0;
-    if (ring_append(EVT_PATH, EVT_MAGIC, &e, sizeof(e), &cnt)) {
-      portENTER_CRITICAL(&st_mux);
-      s_st.event_count = cnt;
-      portEXIT_CRITICAL(&st_mux);
-    }
+    if (!ring_append(EVT_PATH, EVT_MAGIC, &e, sizeof(e), &cnt)) { on_write_fail(); return; }
+    portENTER_CRITICAL(&st_mux);
+    s_st.event_count = cnt;
+    portEXIT_CRITICAL(&st_mux);
   }
   s_last_faults = faults;
 }
 
 void storage_sd_task(void*) {
   for (;;) {
-    mount_if_needed();
-    if (s_st.history_enabled) {
+    mount_poll();
+    bool enabled;
+    portENTER_CRITICAL(&st_mux);
+    enabled = s_st.history_enabled;
+    portEXIT_CRITICAL(&st_mux);
+
+    if (enabled) {
       uint32_t now = millis();
       if (now - s_last_raw_ms >= s_cfg.interval_s * 1000UL) {
         s_last_raw_ms = now;
