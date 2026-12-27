@@ -21,13 +21,11 @@ void hal_safe_gpio_first() {
   pinMode(pins::SD_CS, OUTPUT);      digitalWrite(pins::SD_CS, HIGH);
 }
 
-// Порядок важен: первое чтение подключает пин к ADC-шине,
-// только после этого analogSetPinAttenuation принимается.
-// pinMode (INPUT или ANALOG) здесь не нужен и мешает.
 static void adc_setup(int pin, adc_attenuation_t att) {
-  analogReadMilliVolts(pin);
-  analogSetPinAttenuation(pin, att);
-  analogReadMilliVolts(pin);
+  analogSetPinAttenuation(pin, att);   // желаемая аттенюация
+  analogReadMilliVolts(pin);           // первое чтение подключает канал
+  analogSetPinAttenuation(pin, att);   // повторная установка на подключённом канале
+  analogReadMilliVolts(pin);           // чтение уже с новой аттенюацией
 }
 
 void hal_init() {

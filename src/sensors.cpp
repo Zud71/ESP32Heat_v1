@@ -101,13 +101,14 @@ static Dev* find_role(Role r) {
 void sensors_task(void*) {
   esp_task_wdt_add(nullptr);
   uint32_t req_ms = 0; bool waiting = false;
+  static uint32_t last_recovery_ms = 0;
+  const uint32_t REARM_MS = 300000UL;
+
   for (;;) {
     uint32_t now = millis();
     const uint32_t period = s_cfg.period_ms;
     const uint32_t stale  = 3 * period;
 
-    // На время записи flash (OTA) ввод-вывод остановлен:
-    // bit-bang 1-Wire не совместим с отключённым кэшем.
     if (hal_io_paused()) {
       waiting = false;
       req_ms = now;
@@ -128,7 +129,7 @@ void sensors_task(void*) {
 
       hal_flash_lock();
       for (auto& b : buses) {
-        for (uint8_t i=0;i<b.n;i++) {
+        for (uint8_t i = 0; i < b.n; i++) {
           Dev& d = b.devs[i];
           if (d.role == Role::NONE) continue;
           float raw = 0; bool po = false;
@@ -143,14 +144,16 @@ void sensors_task(void*) {
           uint32_t dt = d.prev_ms ? now - d.prev_ms : 0;
           auto v = heat::validate_sample(raw, d.prev, dt, lo, hi, slew, stuck, po, ok);
           if (v.valid) {
-            d.value = raw; d.valid = true; d.last_ok_ms = now; d.prev = raw; d.prev_ms = now;
+            d.value = raw; d.valid = true; d.last_ok_ms = now;
+            d.prev = raw; d.prev_ms = now;
             d.err = 0; d.tries = 0; d.failed = false;
           } else {
             d.valid = false; d.err++;
-            if (d.role == Role::BOILER && d.err >= s_cfg.retry) {
+            if (d.err >= s_cfg.retry) {
               d.tries++;
-              if (d.tries >= s_cfg.fail_tries) d.failed = true;
-              else need_recovery = true;
+              if (d.role == Role::BOILER && d.tries >= s_cfg.fail_tries) d.failed = true;
+              bool rearm = (now - last_recovery_ms) >= REARM_MS;
+              if (d.tries < s_cfg.fail_tries || rearm) need_recovery = true;
             }
           }
         }
@@ -158,8 +161,9 @@ void sensors_task(void*) {
       hal_flash_unlock();
 
       if (need_recovery) {
-        digitalWrite(pins::OW_PWR_EN, LOW);  vTaskDelay(pdMS_TO_TICKS(200));
-        digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(100));
+        last_recovery_ms = now;
+        digitalWrite(pins::OW_PWR_EN, LOW);  vTaskDelay(pdMS_TO_TICKS(300));
+        digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(200));
         sensors_init();
       }
 

@@ -158,7 +158,6 @@ bool relay_test_start(RelayTarget t, uint32_t duration_ms, const char** err) {
   StateSnapshot s = state_get();
   if (t == RelayTarget::NONE)                 *err = "E_BAD_TARGET";
   else if (s.mode != heat::Mode::MAINT)       *err = "E_NOT_MAINT";
-  else if (!s.mains)                          *err = "E_NO_MAINS";
   else if (s.faults & TEST_BLOCK_MASK)        *err = "E_FAULT_ACTIVE";
   else if (hal_beat_age_ms() >= 500)          *err = "E_HEARTBEAT";
   if (*err) {
@@ -274,9 +273,8 @@ void safety_task(void*) {
       bool testing = (rt.target != RelayTarget::NONE);
       bool safe;
       if (testing) {
-        // На ограниченном тесте датчик котла не обязателен (стенд), но сеть,
-        // отсутствие блокирующих аварий, heartbeat и перегрев (если датчик есть) — обязательны.
-        safe = hal_mains_present() && !(s_ctrl.faults() & TEST_BLOCK_MASK) && hb &&
+        // Сеть не требуется: катушка питается от 5V_MAINS по схеме.
+        safe = !(s_ctrl.faults() & TEST_BLOCK_MASK) && hb &&
                (!ss.boiler_valid || ss.t_boiler < g_cfg.cool_alarm);
       } else {
         safe = ss.boiler_valid && hal_mains_present() &&

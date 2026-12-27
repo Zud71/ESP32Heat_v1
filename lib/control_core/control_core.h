@@ -18,13 +18,13 @@ struct Config {
   Source source = Source::ROOM;
   RoomFallback room_fallback = RoomFallback::COOLANT_FIXED;
   float room_sp = 22.0f, room_hyst = 0.3f;
-  float pi_kp = 10.0f; uint32_t pi_ti = 1500, pi_sample = 60; float pi_db = 0.2f;
+  float pi_kp = 15.0f; uint32_t pi_ti = 15000, pi_sample = 300; float pi_db = 0.2f;
   float pi_trim = 15.0f;
-  float cool_sp = 55, cool_hyst = 5, cool_min = 33, cool_max = 80;
+  float cool_sp = 55, cool_hyst = 1, cool_min = 33, cool_max = 80;
   float cool_alarm = 87, cool_alarm_clr = 75;
   bool min_always = false;
   InnerMode inner = InnerMode::HYST; uint32_t inner_period = 1200;
-  uint32_t pump_lead = 60, pump_lag = 300, pump_ex_s = 30, pump_ex_d = 7;
+  uint32_t pump_lead = 0, pump_lag = 0, pump_ex_s = 30, pump_ex_d = 7;
   bool wx_en = true; float wx_base = 33, wx_k = 1.0f, wx_ref = 0;
   uint32_t wx_tau = 1800, wx_stale = 3600; float wx_sp_hyst = 2;
   bool frost_en = true; float frost_on = 5, frost_hyst = 2, frost_target = 45;
@@ -58,7 +58,9 @@ enum FaultBit : uint32_t {
 
 constexpr uint32_t LATCH_BITS = F_OVERTEMP | F_SENSOR_BOILER | F_CROSSCHECK | F_NO_FLOW |
                                 F_HEARTBEAT | F_RELAY_NO_EFFECT | F_RELAY_WELDED | F_SAFETY_MISMATCH;
-constexpr uint32_t HEAT_INHIBIT_BITS = LATCH_BITS | F_DIAG_ABSENT | F_NO_FLAME;
+// F_NO_FLAME — предупреждение, не стоп: погасший запальник и так механически
+// закрывает основной клапан. Медленный стоп отсутствия нагрева — через ne_t.
+constexpr uint32_t HEAT_INHIBIT_BITS = LATCH_BITS | F_DIAG_ABSENT;
 
 struct FaultReg {
   uint32_t latched = 0, live = 0;
@@ -89,7 +91,7 @@ inline uint32_t permit_safety_mask(const PermitIn& in) { return permit_mask(in) 
 inline bool heat_permit(const PermitIn& in) { return permit_mask(in) == 0; }
 
 struct PiController {
-  float kp = 10, ti = 1500, db = 0.2f, out_min = -15, out_max = 15;
+  float kp = 15, ti = 15000, db = 0.2f, out_min = 0, out_max = 15;
   float integ = 0, out = 0; uint32_t last_ms = 0; bool sat = false;
   float step(float sp, float pv, uint32_t now_ms, bool hold);
   void reset(float bump_out);
@@ -97,8 +99,6 @@ struct PiController {
 
 bool hyst_heat(bool cur_on, float t, float target, float hyst);
 
-// Антициклирование и лимит пусков удалены: газовый выход — чистый гистерезис
-// под допуском. RelayGuard хранит только состояние контакта.
 struct RelayGuard {
   bool on = false;
   void set(bool v, uint32_t now_ms) { (void)now_ms; on = v; }

@@ -4,6 +4,11 @@
 
 namespace heat {
 
+// Порог отсечки как в рабочем ESPHome-коде: ниже 35 °C уставки нагрева нет.
+static const float COOL_OFF_THRESHOLD = 35.0f;
+// Погодный пол не выше 60 °C (как min_temp cap в рабочем коде).
+static const float WX_FLOOR_CAP = 60.0f;
+
 uint32_t permit_mask(const PermitIn& in) {
   uint32_t m = 0;
   if (in.latched_fault) m |= PB_FAULT;
@@ -124,6 +129,7 @@ float weather_ff(const Config& c, float t_out, bool out_valid) {
   if (!c.wx_en || !out_valid) return c.wx_base;
   float d = c.wx_ref - t_out; if (d < 0) d = 0;
   float v = c.wx_base + c.wx_k * d;
+  if (v > WX_FLOOR_CAP) v = WX_FLOOR_CAP;
   if (v < c.cool_min) v = c.cool_min;
   if (v > c.cool_max) v = c.cool_max;
   return v;
@@ -133,7 +139,7 @@ static const uint32_t MAINT_TIMEOUT_MS = 1800000UL;
 
 void Controller::begin(const Config& c, uint32_t now_ms) {
   pi_.kp = c.pi_kp; pi_.ti = c.pi_ti; pi_.db = c.pi_db;
-  pi_.out_min = -c.pi_trim; pi_.out_max = c.pi_trim;
+  pi_.out_min = 0; pi_.out_max = c.pi_trim;   // тримм только вверх от погодного пола
   pi_.reset(0);
   guard_ = RelayGuard{};
   fsm_ = Fsm{};
@@ -166,7 +172,7 @@ void Controller::reconfigure(const Config& c) {
   pi_.kp = c.pi_kp;
   pi_.ti = c.pi_ti;
   pi_.db = c.pi_db;
-  pi_.out_min = -c.pi_trim;
+  pi_.out_min = 0;
   pi_.out_max = c.pi_trim;
   if (pi_.integ > pi_.out_max) pi_.integ = pi_.out_max;
   if (pi_.integ < pi_.out_min) pi_.integ = pi_.out_min;
@@ -194,6 +200,7 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   fr_.set_live(F_DIAG_ABSENT, c.diag_required && !in.diag_available);
   fr_.set_live(F_CONTACT_DEGRADED, in.diag_available && in.diag_degraded);
 
+  // F_NO_FLAME — только предупреждение (не входит в HEAT_INHIBIT_BITS).
   if (guard_.on && in.diag_available && !in.diag_flame) {
     if (!noflame_since_) noflame_since_ = now;
     fr_.set_live(F_NO_FLAME, now - noflame_since_ >= c.emf_delay * 1000);
@@ -223,6 +230,7 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   } else flow_since_ = 0;
   rate_prev_ = in.t_supply; rate_ms_ = now;
 
+  // Медленная диагностика отсутствия нагрева (5–10 мин), как договорились.
   if (guard_.on) {
     if (!ne_armed_) { ne_armed_ = true; ne_ref_ = in.t_boiler; }
     if (gas_on_ms_ && now - gas_on_ms_ >= c.ne_t * 1000 && in.boiler_valid &&
@@ -250,7 +258,8 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
       pi_last_ = now;
       pi_.step(c.room_sp, in.t_room, now, inhibit);
     }
-    target = ff + pi_.out;
+    target = ff + pi_.out;          // pi_.out >= 0 => target >= погодного пола
+    if (target < ff) target = ff;
   } else if (c.source == Source::ROOM && !in.room_valid) {
     switch (c.room_fallback) {
       case RoomFallback::COOLANT_FIXED: target = c.cool_sp; break;
@@ -264,7 +273,17 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (target > c.cool_max) target = c.cool_max;
   last_target_ = target;
 
-  bool demand = in.boiler_valid && hyst_heat(guard_.on, in.t_boiler, target, c.cool_hyst);
+  // Гистерезис как в рабочем коде: ON при котёл+cool_hyst < уставка,
+  // OFF при max(котёл, обратка) > уставка, иначе удержание.
+  bool demand = false;
+  if (in.boiler_valid) {
+    float hot = in.t_boiler;
+    if (in.return_valid && in.t_return > hot) hot = in.t_return;
+    if (hot > target) demand = false;
+    else if (in.t_boiler + c.cool_hyst < target) demand = true;
+    else demand = guard_.on;
+  }
+  if (target < COOL_OFF_THRESHOLD) demand = false;
   if (c.source == Source::ROOM && !in.room_valid && c.room_fallback == RoomFallback::STOP) demand = false;
 
   PermitIn pin;
@@ -284,7 +303,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   uint32_t pm = permit_mask(pin);
   uint32_t sm = pm & SAFETY_BITS;
   bool permit = (pm == 0);
-
   uint32_t fsm_sm = sm & ~PB_PUMP;
 
   FsmIn fi;
@@ -295,7 +313,8 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   fi.demand = demand; fi.frost = frost;
   fi.mode_off_summer = (mode_ == Mode::OFF || mode_ == Mode::SUMMER) && !frost;
   fi.safety_ok = (fsm_sm == 0);
-  fi.exercise_req = !demand && (now - last_ex_ > c.pump_ex_d * 86400000UL);
+  fi.exercise_req = !demand && (now - last_ex_ > c.pump_ex_d * 86400000UL) &&
+                    (target >= COOL_OFF_THRESHOLD);
   if (fi.exercise_req) last_ex_ = now;
   fsm_.step(fi, c, now);
 
@@ -305,7 +324,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (pump_cmd && !pump_prev_) pump_cyc_++;
   pump_prev_ = pump_cmd;
 
-  // Газ: чистый гистерезис под допуском. Антициклирование и лимит пусков удалены.
   bool gas_want = fsm_.gas_on() && permit;
   if (gas_want && !guard_.on) { guard_.set(true, now); gas_on_ms_ = now; gas_cyc_++; }
   else if (!gas_want && guard_.on) { guard_.set(false, now); gas_on_ms_ = 0; }

@@ -91,10 +91,10 @@ const QUICK = [
   { key: "cool_setpoint", kind: "control", type: "range", min: 33, max: 85, step: 1, label: "coolSet", unit: "°C" },
   { key: "mode", kind: "control", type: "select", options: MODES, label: "mode" },
   { key: "ttl_s", kind: "control", type: "number", min: 0, max: 86400, step: 60, label: "ttl", unit: "s" },
-  { key: "cool.hyst", kind: "config", type: "range", min: 2, max: 15, step: .5, label: "hyst", unit: "K" },
+  { key: "cool.hyst", kind: "config", type: "range", min: 0.5, max: 15, step: .5, label: "hyst", unit: "K" },
   { key: "pump.lag", kind: "config", type: "range", min: 0, max: 1800, step: 30, label: "lag", unit: "s" },
   { key: "room.pi.kp", kind: "config", type: "range", min: 0, max: 50, step: .5, label: "kp" },
-  { key: "room.pi.ti", kind: "config", type: "number", min: 60, max: 14400, step: 60, label: "ti", unit: "s" },
+  { key: "room.pi.ti", kind: "config", type: "number", min: 60, max: 21600, step: 60, label: "ti", unit: "s" },
   { key: "weather.k", kind: "config", type: "range", min: 0, max: 3, step: .05, label: "wk" }
 ];
 

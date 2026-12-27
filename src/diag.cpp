@@ -35,9 +35,11 @@ void diag_task(void*) {
     DiagSnapshot d;
     d.available = true;
     d.emf_mv = hal_emf_mv();
-    d.flame = d.emf_mv > s_cfg.emf_min;
+    // Термогенератор даёт ~0..900 мВ. Всё выше — плавающий/оборванный вход,
+    // а не пламя. Это не даёт ложного flame=1 на стенде без термопары.
+    d.flame = (d.emf_mv > s_cfg.emf_min) && (d.emf_mv < 1000.0f);
 
-    d.v_contact_mv = NAN;      // не измеряется -> JSON null, UI «—»
+    d.v_contact_mv = NAN;
     d.welded = false;
     d.closed_ok = false;
     d.degraded = false;

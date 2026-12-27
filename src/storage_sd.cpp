@@ -19,7 +19,7 @@ static uint32_t s_last_raw_ms = 0;
 static uint32_t s_last_mount_ms = 0;
 static uint8_t s_write_fails = 0;
 
-static const uint32_t MOUNT_RETRY_MS = 10000;
+static const uint32_t MOUNT_RETRY_MS = 60000;   // было 10000: убираем спам при отсутствии карты
 static const uint8_t MAX_WRITE_FAILS = 3;
 
 static const char* RAW_PATH = "/hist/raw.bin";

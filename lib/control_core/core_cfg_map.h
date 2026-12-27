@@ -5,11 +5,11 @@
 #define HEAT_CFG_F(X) \
   X("room.setpoint","room","sp",room_sp,22.0f) \
   X("room.hyst","room","hyst",room_hyst,0.3f) \
-  X("room.pi.kp","room","pi_kp",pi_kp,10.0f) \
+  X("room.pi.kp","room","pi_kp",pi_kp,15.0f) \
   X("room.pi.deadband","room","pi_db",pi_db,0.2f) \
   X("room.pi.trim","room","pi_trim",pi_trim,15.0f) \
   X("cool.setpoint","cool","sp",cool_sp,55.0f) \
-  X("cool.hyst","cool","hyst",cool_hyst,5.0f) \
+  X("cool.hyst","cool","hyst",cool_hyst,1.0f) \
   X("cool.min","cool","min",cool_min,33.0f) \
   X("cool.max","cool","max",cool_max,80.0f) \
   X("cool.alarm","cool","alarm",cool_alarm,87.0f) \
@@ -33,11 +33,11 @@
   X("diag.contact_warn_x","diag","cnt_warn_x",contact_warn_x,2.0f)
 
 #define HEAT_CFG_U(X) \
-  X("room.pi.ti","room","pi_ti",pi_ti,1500) \
-  X("room.pi.sample","room","pi_ts",pi_sample,60) \
+  X("room.pi.ti","room","pi_ti",pi_ti,15000) \
+  X("room.pi.sample","room","pi_ts",pi_sample,300) \
   X("inner.period","inner","period",inner_period,1200) \
-  X("pump.lead","pump","lead",pump_lead,60) \
-  X("pump.lag","pump","lag",pump_lag,300) \
+  X("pump.lead","pump","lead",pump_lead,0) \
+  X("pump.lag","pump","lag",pump_lag,0) \
   X("pump.exercise_s","pump","ex_s",pump_ex_s,30) \
   X("pump.exercise_d","pump","ex_d",pump_ex_d,7) \
   X("weather.tau","wx","tau",wx_tau,1800) \
