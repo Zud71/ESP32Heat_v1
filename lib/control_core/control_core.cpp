@@ -16,8 +16,6 @@ uint32_t permit_mask(const PermitIn& in) {
   if (in.pump_required && !in.pump_running) m |= PB_PUMP;
   if (!in.mode_allows_heat) m |= PB_MODE;
   if (!in.demand) m |= PB_DEMAND;
-  if (!in.min_off_elapsed) m |= PB_MIN_OFF;
-  if (!in.starts_ok) m |= PB_STARTS;
   if (!in.heartbeat_alive) m |= PB_HEARTBEAT;
   return m;
 }
@@ -51,31 +49,6 @@ bool hyst_heat(bool cur_on, float t, float target, float hyst) {
   return cur_on;
 }
 
-uint8_t RelayGuard::starts_last_hour(uint32_t now_ms) const {
-  // Скользящее окно (now - 3600000, now]: пуск ровно часовой давности НЕ учитывается.
-  uint8_t cnt = 0;
-  for (uint8_t i = 0; i < n; i++) {
-    int32_t age = (int32_t)(now_ms - starts[i]);
-    if (age >= 0 && age < 3600000) cnt++;
-  }
-  return cnt;
-}
-bool RelayGuard::can_on(uint32_t now_ms, const Config& c) const {
-  if (on) return true;
-  if (last_off_ms != 0 && (int32_t)(now_ms - last_off_ms) < (int32_t)(c.min_off * 1000)) return false;
-  return starts_last_hour(now_ms) < c.max_starts_h;
-}
-bool RelayGuard::can_off(uint32_t now_ms, const Config& c) const {
-  if (!on) return true;
-  return (int32_t)(now_ms - last_on_ms) >= (int32_t)(c.min_on * 1000);
-}
-void RelayGuard::set(bool v, uint32_t now_ms) {
-  if (v == on) return;
-  on = v;
-  if (v) { last_on_ms = now_ms; starts[idx] = now_ms; idx = (idx+1)%10; if (n<10) n++; }
-  else   { last_off_ms = now_ms; }
-}
-
 FsmState Fsm::step(const FsmIn& in, const Config& c, uint32_t now_ms) {
   auto go = [&](FsmState s) { if (s != st) { st = s; entry_ms = now_ms; } };
   if (st == FsmState::BOOT) { go(FsmState::SELFTEST); return st; }
@@ -89,8 +62,6 @@ FsmState Fsm::step(const FsmIn& in, const Config& c, uint32_t now_ms) {
   if (st == FsmState::MAINT || st == FsmState::OTA) return st;
   if (in.frost) { go(FsmState::FROST); return st; }
 
-  // Выключение режима не должно обрывать выбег насоса:
-  // из активных состояний сначала уходим в PUMP_LAG, и только потом в OFF_SUMMER.
   if (in.mode_off_summer) {
     if (st == FsmState::HEAT_ON || st == FsmState::FROST || st == FsmState::PUMP_LEAD) {
       go(FsmState::PUMP_LAG); return st;
@@ -138,8 +109,6 @@ ValidationResult validate_sample(float raw, float prev, uint32_t dt_ms, float lo
 }
 
 bool cfg_validate(const Config& c) {
-  if (c.min_on + c.min_off > c.inner_period) return false;
-  if (3600.0f / c.inner_period > c.max_starts_h) return false;
   if (!(c.cool_min <= c.cool_sp && c.cool_sp <= c.cool_max && c.cool_max < c.cool_alarm)) return false;
   if (!(c.cool_alarm_clr < c.cool_alarm)) return false;
   if (!(c.cool_min <= c.wx_base && c.wx_base <= c.cool_max)) return false;
@@ -160,7 +129,6 @@ float weather_ff(const Config& c, float t_out, bool out_valid) {
   return v;
 }
 
-// ---------------- Controller ----------------
 static const uint32_t MAINT_TIMEOUT_MS = 1800000UL;
 
 void Controller::begin(const Config& c, uint32_t now_ms) {
@@ -186,14 +154,10 @@ void Controller::external_gas_off(uint32_t now_ms) {
 }
 
 void Controller::force_off(uint32_t now_ms) {
-  if (guard_.on) {
-    guard_.set(false, now_ms);   // last_off_ms -> min_off соблюдается при рестарте
-    gas_on_ms_ = 0;
-  }
+  if (guard_.on) { guard_.set(false, now_ms); gas_on_ms_ = 0; }
   ne_armed_ = false;
   mode_ = Mode::OFF;
   cfg_mode_seen_ = Mode::OFF;
-  // Насос оставляем на выбег: остаточное тепло надо снять.
   fsm_.st = FsmState::PUMP_LAG;
   fsm_.entry_ms = now_ms;
 }
@@ -209,7 +173,6 @@ void Controller::reconfigure(const Config& c) {
   if (pi_.out > pi_.out_max) pi_.out = pi_.out_max;
   if (pi_.out < pi_.out_min) pi_.out = pi_.out_min;
   pi_.sat = false;
-  // fr_, guard_, fsm_, mode_ НЕ трогаем: правка настроек не должна снимать latch-аварии.
 }
 
 uint32_t Controller::ack(const Config& c, const ControlIn& in) {
@@ -227,7 +190,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
 
   if (c.mode != cfg_mode_seen_) { mode_ = c.mode; cfg_mode_seen_ = c.mode; }
 
-  // --- аварии ---
   fr_.set_live(F_ROOM_ALL_LOST, c.source == Source::ROOM && !in.room_valid);
   fr_.set_live(F_DIAG_ABSENT, c.diag_required && !in.diag_available);
   fr_.set_live(F_CONTACT_DEGRADED, in.diag_available && in.diag_degraded);
@@ -270,7 +232,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   uint32_t fact = fr_.active();
   bool inhibit = heat_inhibited(fact);
 
-  // --- таймаут обслуживания ---
   if (mode_ == Mode::MAINT) {
     if (!maint_since_) maint_since_ = now;
     if (now - maint_since_ >= MAINT_TIMEOUT_MS) {
@@ -279,7 +240,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
     }
   } else maint_since_ = 0;
 
-  // --- уставка ---
   bool frost = c.frost_en && ((in.room_valid && in.t_room < c.frost_on) ||
                               (!in.room_valid && in.supply_valid && in.t_supply < 10.0f));
   float ff = weather_ff(c, in.t_out, in.out_valid);
@@ -307,7 +267,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   bool demand = in.boiler_valid && hyst_heat(guard_.on, in.t_boiler, target, c.cool_hyst);
   if (c.source == Source::ROOM && !in.room_valid && c.room_fallback == RoomFallback::STOP) demand = false;
 
-  // --- разрешение ---
   PermitIn pin;
   pin.latched_fault = inhibit;
   pin.mains_present = in.mains;
@@ -320,20 +279,14 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   pin.pump_required = true;
   pin.mode_allows_heat = (mode_ == Mode::AUTO || mode_ == Mode::MANUAL) || frost;
   pin.demand = demand;
-  pin.min_off_elapsed = guard_.can_on(now, c);
-  pin.starts_ok = guard_.starts_last_hour(now) < c.max_starts_h;
   pin.heartbeat_alive = in.heartbeat_alive;
 
   uint32_t pm = permit_mask(pin);
   uint32_t sm = pm & SAFETY_BITS;
   bool permit = (pm == 0);
 
-  // Гейт FSM не должен содержать PB_PUMP: иначе клинч —
-  // насос нельзя запустить, потому что насос не запущен.
-  // Блокировка по насосу продолжает запрещать ГАЗ через permit/sm.
   uint32_t fsm_sm = sm & ~PB_PUMP;
 
-  // --- FSM ---
   FsmIn fi;
   fi.selftest_ok = in.boiler_valid && in.mains && !inhibit;
   fi.fault_latched = inhibit;
@@ -346,23 +299,17 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (fi.exercise_req) last_ex_ = now;
   fsm_.step(fi, c, now);
 
-  // --- насос ---
   bool pump_cmd = fsm_.pump_on();
   if (pump_cmd && !pump_on_ms_) pump_on_ms_ = now;
   if (!pump_cmd) pump_on_ms_ = 0;
   if (pump_cmd && !pump_prev_) pump_cyc_++;
   pump_prev_ = pump_cmd;
 
-  // --- газ ---
+  // Газ: чистый гистерезис под допуском. Антициклирование и лимит пусков удалены.
   bool gas_want = fsm_.gas_on() && permit;
-  if (gas_want && !guard_.on) {
-    if (guard_.can_on(now, c)) { guard_.set(true, now); gas_on_ms_ = now; gas_cyc_++; }
-  } else if (!gas_want && guard_.on) {
-    bool emergency = (sm != 0);            // min_on обходится ТОЛЬКО по safety
-    if (emergency || guard_.can_off(now, c)) { guard_.set(false, now); gas_on_ms_ = 0; }
-  }
+  if (gas_want && !guard_.on) { guard_.set(true, now); gas_on_ms_ = now; gas_cyc_++; }
+  else if (!gas_want && guard_.on) { guard_.set(false, now); gas_on_ms_ = 0; }
 
-  // --- наработка ---
   if (acc_ms_ && now > acc_ms_) {
     uint32_t d = now - acc_ms_;
     if (guard_.on) gas_ms_ += d;

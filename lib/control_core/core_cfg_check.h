@@ -22,9 +22,6 @@ static_assert(Config{}.cool_alarm_clr == 75.0f, "schema drift: cool.alarm_clear"
 static_assert(Config{}.min_always == false, "schema drift: cool.min_maintain_always");
 static_assert((uint8_t)Config{}.inner == 0, "schema drift: inner.mode");
 static_assert(Config{}.inner_period == 1200, "schema drift: inner.period");
-static_assert(Config{}.min_on == 300, "schema drift: relay.min_on");
-static_assert(Config{}.min_off == 300, "schema drift: relay.min_off");
-static_assert(Config{}.max_starts_h == 6, "schema drift: relay.max_starts_h");
 static_assert(Config{}.pump_lead == 60, "schema drift: pump.lead");
 static_assert(Config{}.pump_lag == 300, "schema drift: pump.lag");
 static_assert(Config{}.pump_ex_s == 30, "schema drift: pump.exercise_s");

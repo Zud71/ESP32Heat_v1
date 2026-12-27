@@ -92,8 +92,6 @@ const QUICK = [
   { key: "mode", kind: "control", type: "select", options: MODES, label: "mode" },
   { key: "ttl_s", kind: "control", type: "number", min: 0, max: 86400, step: 60, label: "ttl", unit: "s" },
   { key: "cool.hyst", kind: "config", type: "range", min: 2, max: 15, step: .5, label: "hyst", unit: "K" },
-  { key: "relay.min_on", kind: "config", type: "number", min: 60, max: 1200, step: 30, label: "minOn", unit: "s" },
-  { key: "relay.min_off", kind: "config", type: "number", min: 60, max: 1800, step: 30, label: "minOff", unit: "s" },
   { key: "pump.lag", kind: "config", type: "range", min: 0, max: 1800, step: 30, label: "lag", unit: "s" },
   { key: "room.pi.kp", kind: "config", type: "range", min: 0, max: 50, step: .5, label: "kp" },
   { key: "room.pi.ti", kind: "config", type: "number", min: 60, max: 14400, step: 60, label: "ti", unit: "s" },

@@ -36,8 +36,6 @@
   X("room.pi.ti","room","pi_ti",pi_ti,1500) \
   X("room.pi.sample","room","pi_ts",pi_sample,60) \
   X("inner.period","inner","period",inner_period,1200) \
-  X("relay.min_on","relay","min_on",min_on,300) \
-  X("relay.min_off","relay","min_off",min_off,300) \
   X("pump.lead","pump","lead",pump_lead,60) \
   X("pump.lag","pump","lag",pump_lag,300) \
   X("pump.exercise_s","pump","ex_s",pump_ex_s,30) \
@@ -55,8 +53,7 @@
   X("diag.ne_t","diag","ne_t",ne_t,300) \
   X("diag.emf_delay","diag","emf_dly",emf_delay,60)
 
-#define HEAT_CFG_C(X) \
-  X("relay.max_starts_h","relay","max_st_h",max_starts_h,6)
+#define HEAT_CFG_C(X) /* empty */
 
 #define HEAT_CFG_B(X) \
   X("cool.min_maintain_always","cool","min_always",min_always,false) \

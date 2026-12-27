@@ -24,7 +24,6 @@ struct Config {
   float cool_alarm = 87, cool_alarm_clr = 75;
   bool min_always = false;
   InnerMode inner = InnerMode::HYST; uint32_t inner_period = 1200;
-  uint32_t min_on = 300, min_off = 300; uint8_t max_starts_h = 6;
   uint32_t pump_lead = 60, pump_lag = 300, pump_ex_s = 30, pump_ex_d = 7;
   bool wx_en = true; float wx_base = 33, wx_k = 1.0f, wx_ref = 0;
   uint32_t wx_tau = 1800, wx_stale = 3600; float wx_sp_hyst = 2;
@@ -73,8 +72,7 @@ inline bool heat_inhibited(uint32_t active) { return (active & HEAT_INHIBIT_BITS
 enum PermitBit : uint32_t {
   PB_FAULT = 1u<<0, PB_MAINS = 1u<<1, PB_BOILER = 1u<<2, PB_OVERTEMP = 1u<<3,
   PB_CROSS = 1u<<4, PB_FLOW = 1u<<5, PB_WELDED = 1u<<6, PB_PUMP = 1u<<7,
-  PB_MODE = 1u<<8, PB_DEMAND = 1u<<9, PB_MIN_OFF = 1u<<10, PB_STARTS = 1u<<11,
-  PB_HEARTBEAT = 1u<<12,
+  PB_MODE = 1u<<8, PB_DEMAND = 1u<<9, PB_HEARTBEAT = 1u<<12,
 };
 constexpr uint32_t SAFETY_BITS = PB_FAULT | PB_MAINS | PB_BOILER | PB_OVERTEMP | PB_CROSS |
                                  PB_FLOW | PB_WELDED | PB_PUMP | PB_MODE | PB_HEARTBEAT;
@@ -84,7 +82,7 @@ struct PermitIn {
   float t_boiler = 0, cool_alarm = 87;
   bool crosscheck_fault = false, flow_fault = false, relay_welded = false;
   bool pump_running = false, pump_required = true, mode_allows_heat = false;
-  bool demand = false, min_off_elapsed = true, starts_ok = true, heartbeat_alive = true;
+  bool demand = false, heartbeat_alive = true;
 };
 uint32_t permit_mask(const PermitIn& in);
 inline uint32_t permit_safety_mask(const PermitIn& in) { return permit_mask(in) & SAFETY_BITS; }
@@ -99,14 +97,11 @@ struct PiController {
 
 bool hyst_heat(bool cur_on, float t, float target, float hyst);
 
+// Антициклирование и лимит пусков удалены: газовый выход — чистый гистерезис
+// под допуском. RelayGuard хранит только состояние контакта.
 struct RelayGuard {
   bool on = false;
-  uint32_t last_on_ms = 0, last_off_ms = 0;
-  uint32_t starts[10] = {0}; uint8_t n = 0, idx = 0;
-  uint8_t starts_last_hour(uint32_t now_ms) const;
-  bool can_on(uint32_t now_ms, const Config& c) const;
-  bool can_off(uint32_t now_ms, const Config& c) const;
-  void set(bool v, uint32_t now_ms);
+  void set(bool v, uint32_t now_ms) { (void)now_ms; on = v; }
 };
 
 struct FsmIn {
@@ -162,10 +157,7 @@ public:
   uint32_t ack(const Config& c, const ControlIn& in);
   void latch(uint32_t bits) { fr_.latch(bits); }
   void external_gas_off(uint32_t now_ms);
-  // Ручной/аварийный STOP: гасит газ НЕМЕДЛЕННО (обходит min_on),
-  // но оставляет насос на выбеге через PUMP_LAG. Аварийный бит не ставится.
   void force_off(uint32_t now_ms);
-  // Живое применение настроек PI без сброса аварий/guard/FSM.
   void reconfigure(const Config& c);
   uint32_t faults() const { return fr_.active(); }
   bool gas_on() const { return guard_.on; }

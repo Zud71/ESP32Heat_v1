@@ -10,8 +10,6 @@
   "x-nvs-limits": "Preferences/NVS: namespace <= 15 символов, key <= 15 символов. Все x-nvs в этой схеме укладываются в лимит.",
   "x-secret-policy": "writeOnly поля принимаются в PUT/import и маскируются '***' в ответах. sys.pass_hash — readOnly: не экспортируется/импортируется, задаётся через /api/v1/auth/password.",
   "x-invariants": [
-    "relay.min_on + relay.min_off <= inner.period",
-    "3600 / inner.period <= relay.max_starts_h",
     "cool.min <= cool.setpoint <= cool.max < cool.alarm",
     "cool.alarm_clear < cool.alarm",
     "cool.min <= weather.base <= cool.max",
@@ -49,9 +47,6 @@
     "cool.return_warn": {"type":"number","minimum":30,"maximum":60,"default":45,"x-unit":"degC","x-nvs":"cool:ret_warn","description":"WARN по низкой обратке для стального неконденсационного котла"},
     "inner.mode": {"type":"string","enum":["HYST","TPWM"],"default":"HYST","x-nvs":"inner:mode"},
     "inner.period": {"type":"integer","minimum":600,"maximum":1800,"default":1200,"x-unit":"s","x-nvs":"inner:period"},
-    "relay.min_on": {"type":"integer","minimum":60,"maximum":1200,"default":300,"x-unit":"s","x-nvs":"relay:min_on"},
-    "relay.min_off": {"type":"integer","minimum":60,"maximum":1800,"default":300,"x-unit":"s","x-nvs":"relay:min_off"},
-    "relay.max_starts_h": {"type":"integer","minimum":2,"maximum":10,"default":6,"x-nvs":"relay:max_st_h"},
     "pump.lead": {"type":"integer","minimum":0,"maximum":300,"default":60,"x-unit":"s","x-nvs":"pump:lead"},
     "pump.lag": {"type":"integer","minimum":0,"maximum":1800,"default":300,"x-unit":"s","x-nvs":"pump:lag","description":"0 = насос не выключать"},
     "pump.exercise_s": {"type":"integer","minimum":10,"maximum":120,"default":30,"x-unit":"s","x-nvs":"pump:ex_s"},

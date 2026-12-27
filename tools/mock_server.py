@@ -21,7 +21,7 @@ CONFIG = {
     "room.pi.sample": 60, "room.pi.deadband": 0.2, "room.pi.trim": 15.0, "room.fallback": "COOLANT_FIXED",
     "cool.setpoint": 55.0, "cool.hyst": 5.0, "cool.min": 33.0, "cool.max": 80.0,
     "cool.alarm": 87.0, "cool.alarm_clear": 75.0, "cool.min_maintain_always": False,
-    "inner.mode": "HYST", "inner.period": 1200, "relay.min_on": 300, "relay.min_off": 300,
+    "inner.mode": "HYST", "inner.period": 1200,"pump.lead": 60, "pump.lag": 300, "pump.exercise_s": 30, "pump.exercise_d": 7, "relay.min_on": 300, "relay.min_off": 300,
     "relay.max_starts_h": 6, "pump.lead": 60, "pump.lag": 300, "pump.exercise_s": 30, "pump.exercise_d": 7,
     "weather.enabled": True, "weather.base": 33.0, "weather.k": 1.0, "weather.ref": 0.0,
     "weather.tau": 1800, "weather.stale": 3600, "weather.sp_hyst": 2.0,
@@ -60,9 +60,9 @@ def simulate():
     demand = (p["boiler_ok"] and p["mains"] and not p["faults"]
               and p["mode"] in ("AUTO", "MANUAL")
               and (p["tw"] < target - hyst / 2 or (p["gas"] and p["tw"] < target + hyst / 2)))
-    if demand and not p["gas"] and t - p["gas_off"] >= c["relay.min_off"]:
+    if demand and not p["gas"]:
         p["gas"] = True; p["gas_on"] = t; p["cyc_gas"] += 1
-    if not demand and p["gas"] and t - p["gas_on"] >= c["relay.min_on"]:
+    if not demand and p["gas"]:
         p["gas"] = False; p["gas_off"] = t
     if not p["mains"]:
         p["gas"] = False

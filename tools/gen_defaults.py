@@ -23,8 +23,6 @@ MAP = {
     "cool.alarm": ("cool_alarm", "F"), "cool.alarm_clear": ("cool_alarm_clr", "F"),
     "cool.min_maintain_always": ("min_always", "B"),
     "inner.mode": ("inner", "E"), "inner.period": ("inner_period", "U"),
-    "relay.min_on": ("min_on", "U"), "relay.min_off": ("min_off", "U"),
-    "relay.max_starts_h": ("max_starts_h", "C"),
     "pump.lead": ("pump_lead", "U"), "pump.lag": ("pump_lag", "U"),
     "pump.exercise_s": ("pump_ex_s", "U"), "pump.exercise_d": ("pump_ex_d", "U"),
     "weather.enabled": ("wx_en", "B"), "weather.base": ("wx_base", "F"),
