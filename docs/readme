@@ -1,5 +1,7 @@
  SSID: ESP32Heat-8428   пароль: heatiyqzNaUh
 
+
+pio device monitor --filter send_on_enter
 maint              → вход в MAINTENANCE (или двойное нажатие кнопки)
 relay pump 3000    → насос на 3 с: полярность модуля, снаббер
 relay gas 2000     → газ+насос на 2 с: прозвонка контакта, напряжение катушки
