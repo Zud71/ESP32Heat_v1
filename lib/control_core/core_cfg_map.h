@@ -37,7 +37,7 @@
   X("room.pi.sample","room","pi_ts",pi_sample,300) \
   X("inner.period","inner","period",inner_period,1200) \
   X("pump.lead","pump","lead",pump_lead,0) \
-  X("pump.lag","pump","lag",pump_lag,0) \
+  X("pump.lag","pump","lag",pump_lag,300) \
   X("pump.exercise_s","pump","ex_s",pump_ex_s,30) \
   X("pump.exercise_d","pump","ex_d",pump_ex_d,7) \
   X("weather.tau","wx","tau",wx_tau,1800) \

@@ -48,7 +48,7 @@
     "inner.mode": {"type":"string","enum":["HYST","TPWM"],"default":"HYST","x-nvs":"inner:mode"},
     "inner.period": {"type":"integer","minimum":600,"maximum":1800,"default":1200,"x-unit":"s","x-nvs":"inner:period"},
     "pump.lead": {"type":"integer","minimum":0,"maximum":300,"default":0,"x-unit":"s","x-nvs":"pump:lead"},
-    "pump.lag": {"type":"integer","minimum":0,"maximum":1800,"default":0,"x-unit":"s","x-nvs":"pump:lag","description":"0 = насос не выключать"},
+    "pump.lag": {"type":"integer","minimum":0,"maximum":1800,"default":300,"x-unit":"s","x-nvs":"pump:lag","description":"0 = насос не выключать"},
     "pump.exercise_s": {"type":"integer","minimum":10,"maximum":120,"default":30,"x-unit":"s","x-nvs":"pump:ex_s"},
     "pump.exercise_d": {"type":"integer","minimum":1,"maximum":30,"default":7,"x-unit":"d","x-nvs":"pump:ex_d"},
     "weather.enabled": {"type":"boolean","default":true,"x-nvs":"wx:en"},

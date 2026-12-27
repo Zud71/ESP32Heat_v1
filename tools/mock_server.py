@@ -22,7 +22,7 @@ CONFIG = {
     "cool.setpoint": 55.0, "cool.hyst": 1.0, "cool.min": 33.0, "cool.max": 80.0,
     "cool.alarm": 87.0, "cool.alarm_clear": 75.0, "cool.min_maintain_always": False,
     "inner.mode": "HYST", "inner.period": 1200,"pump.lead": 60, "pump.lag": 300, "pump.exercise_s": 30, "pump.exercise_d": 7, "relay.min_on": 300, "relay.min_off": 300,
-    "relay.max_starts_h": 6, "pump.lead": 0, "pump.lag": 0, "pump.exercise_s": 30, "pump.exercise_d": 7,
+    "relay.max_starts_h": 6, "pump.lead": 0, "pump.lag": 300, "pump.exercise_s": 30, "pump.exercise_d": 7,
     "weather.enabled": True, "weather.base": 33.0, "weather.k": 1.0, "weather.ref": 0.0,
     "weather.tau": 1800, "weather.stale": 3600, "weather.sp_hyst": 2.0,
     "frost.enabled": True, "frost.on": 5.0, "frost.hyst": 2.0, "frost.target": 45.0,

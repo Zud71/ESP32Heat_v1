@@ -24,7 +24,7 @@ struct Config {
   float cool_alarm = 87, cool_alarm_clr = 75;
   bool min_always = false;
   InnerMode inner = InnerMode::HYST; uint32_t inner_period = 1200;
-  uint32_t pump_lead = 0, pump_lag = 0, pump_ex_s = 30, pump_ex_d = 7;
+  uint32_t pump_lead = 0, pump_lag = 300, pump_ex_s = 30, pump_ex_d = 7;
   bool wx_en = true; float wx_base = 33, wx_k = 1.0f, wx_ref = 0;
   uint32_t wx_tau = 1800, wx_stale = 3600; float wx_sp_hyst = 2;
   bool frost_en = true; float frost_on = 5, frost_hyst = 2, frost_target = 45;
