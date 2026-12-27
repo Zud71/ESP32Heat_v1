@@ -8,7 +8,6 @@
 
 struct StateSnapshot {
   heat::FsmState fsm = heat::FsmState::BOOT;
-  // NAN = значения нет. В JSON уходит null, в UI «—», в логе «---».
   float t_boiler=NAN, t_supply=NAN, t_return=NAN, t_out=NAN, t_room=NAN;
   float cool_target=55, pi_trim=0, emf_mv=NAN, v_contact_mv=NAN;
   bool gas=false, pump=false, mains=false, permit=false, diag_available=false, flame=false;
@@ -20,7 +19,18 @@ struct StateSnapshot {
   float room_setpoint=22, cool_setpoint=55;
   bool override_active=false;
   uint32_t override_left_s=0;
+  bool test_active=false;
 };
+
+enum class RelayTarget : uint8_t { NONE = 0, PUMP = 1, GAS = 2 };
+struct RelayTestState {
+  RelayTarget target = RelayTarget::NONE;
+  uint32_t until_ms = 0;
+  char err[32] = {0};
+};
+// Аварии, блокирующие ручной тест: перегрев, heartbeat, залипание, нарушение безопасности.
+constexpr uint32_t TEST_BLOCK_MASK = heat::F_OVERTEMP | heat::F_HEARTBEAT |
+                                     heat::F_RELAY_WELDED | heat::F_SAFETY_MISMATCH;
 
 extern heat::Config g_cfg;
 extern TaskHandle_t g_ctrl_handle, g_safe_handle, g_sens_handle, g_diag_handle, g_sd_handle;
@@ -38,3 +48,7 @@ void safety_task(void*);
 StateSnapshot state_get();
 uint32_t faults_ack();
 void control_enqueue(const heat::ControlCommand& cmd);
+
+bool relay_test_start(RelayTarget t, uint32_t duration_ms, const char** err);
+void relay_test_stop();
+RelayTestState relay_test_state();

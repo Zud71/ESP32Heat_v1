@@ -151,6 +151,41 @@ static heat::ControlIn make_input(const SensorSnapshot& ss, const DiagSnapshot& 
   return in;
 }
 
+static RelayTestState& rts() { static RelayTestState s; return s; }
+
+bool relay_test_start(RelayTarget t, uint32_t duration_ms, const char** err) {
+  *err = nullptr;
+  StateSnapshot s = state_get();
+  if (t == RelayTarget::NONE)                 *err = "E_BAD_TARGET";
+  else if (s.mode != heat::Mode::MAINT)       *err = "E_NOT_MAINT";
+  else if (!s.mains)                          *err = "E_NO_MAINS";
+  else if (s.faults & TEST_BLOCK_MASK)        *err = "E_FAULT_ACTIVE";
+  else if (hal_beat_age_ms() >= 500)          *err = "E_HEARTBEAT";
+  if (*err) {
+    strncpy(rts().err, *err, sizeof(rts().err) - 1);
+    rts().err[sizeof(rts().err) - 1] = 0;
+    return false;
+  }
+  const uint32_t cap = (t == RelayTarget::GAS) ? 5000UL : 30000UL;
+  uint32_t ms = duration_ms;
+  if (ms == 0 || ms > cap) ms = cap;
+  rts().target = t;
+  rts().until_ms = millis() + ms;
+  rts().err[0] = 0;
+  Serial.printf("[TEST] %s ON %lu ms (cap %lu)\n",
+                t == RelayTarget::GAS ? "GAS+PUMP" : "PUMP",
+                (unsigned long)ms, (unsigned long)cap);
+  return true;
+}
+
+void relay_test_stop() {
+  if (rts().target != RelayTarget::NONE) Serial.println("[TEST] OFF");
+  rts().target = RelayTarget::NONE;
+  rts().until_ms = 0;
+}
+
+RelayTestState relay_test_state() { return rts(); }
+
 void control_task(void*) {
   esp_task_wdt_add(nullptr);
   uint8_t tick = 0;
@@ -183,12 +218,22 @@ void control_task(void*) {
       heat::ControlIn in = make_input(ss, d, hal_mains_present(), now);
       heat::ControlOut o = s_ctrl.step(eff, in);
 
-      hal_pump(o.pump);
-      hal_gas(o.gas);
-      diag_set_gas_cmd(o.gas);
-      sensors_notify_gas(o.gas);
-
       if (o.cfg_dirty) { g_cfg.mode = o.mode; s_cfg_dirty = true; }
+
+      // Ручной тест перекрывает выходы. safety_task НЕ отключается и остаётся выше.
+      RelayTestState rt = relay_test_state();
+      bool testing = (rt.target != RelayTarget::NONE);
+      if (testing && (eff.mode != heat::Mode::MAINT || (int32_t)(now - rt.until_ms) >= 0)) {
+        relay_test_stop();
+        testing = false;
+      }
+      bool gas_out  = testing ? (rt.target == RelayTarget::GAS) : o.gas;
+      bool pump_out = testing ? true : o.pump;
+
+      hal_pump(pump_out);
+      hal_gas(gas_out);
+      diag_set_gas_cmd(gas_out);
+      sensors_notify_gas(gas_out);
 
       StateSnapshot s;
       s.fsm = o.fsm;
@@ -197,7 +242,7 @@ void control_task(void*) {
       s.cool_target = o.target; s.pi_trim = o.trim;
       s.emf_mv = d.emf_mv; s.v_contact_mv = d.v_contact_mv;
       s.diag_available = d.available; s.flame = d.flame;
-      s.gas = o.gas; s.pump = o.pump; s.mains = in.mains;
+      s.gas = gas_out; s.pump = pump_out; s.mains = in.mains;
       s.permit = (o.permit == 0); s.permit_mask = o.permit; s.faults = o.faults;
       s.gas_cycles = o.gas_cycles; s.pump_cycles = o.pump_cycles;
       s.gas_hours = (float)(o.gas_ms / 3600000.0);
@@ -209,6 +254,7 @@ void control_task(void*) {
       s.override_active = s_override.active;
       s.override_left_s = (s_override.active && s_override.expires_ms)
                           ? (s_override.expires_ms - now) / 1000 : 0;
+      s.test_active = testing;
       publish(s);
     }
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -224,11 +270,22 @@ void safety_task(void*) {
 
     if (hal_gas_read()) {
       SensorSnapshot ss = sensors_get();
-      bool safe = ss.boiler_valid && hal_mains_present() &&
-                  ss.t_boiler < g_cfg.cool_alarm &&
-                  !heat::heat_inhibited(s_ctrl.faults()) && hb;
+      RelayTestState rt = relay_test_state();
+      bool testing = (rt.target != RelayTarget::NONE);
+      bool safe;
+      if (testing) {
+        // На ограниченном тесте датчик котла не обязателен (стенд), но сеть,
+        // отсутствие блокирующих аварий, heartbeat и перегрев (если датчик есть) — обязательны.
+        safe = hal_mains_present() && !(s_ctrl.faults() & TEST_BLOCK_MASK) && hb &&
+               (!ss.boiler_valid || ss.t_boiler < g_cfg.cool_alarm);
+      } else {
+        safe = ss.boiler_valid && hal_mains_present() &&
+               ss.t_boiler < g_cfg.cool_alarm &&
+               !heat::heat_inhibited(s_ctrl.faults()) && hb;
+      }
       if (!safe) {
         hal_gas(false);
+        if (testing) relay_test_stop();
         s_ctrl.external_gas_off(now);
       }
     }

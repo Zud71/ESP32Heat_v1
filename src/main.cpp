@@ -73,7 +73,78 @@ void setup() {
   Serial.println("[ESP32Heat] tasks started");
 }
 
+static void console_exec(char* line) {
+  char* cmd = strtok(line, " \t");
+  if (!cmd) return;
+
+  if (strcmp(cmd, "help") == 0) {
+    Serial.println("команды:");
+    Serial.println("  info               — состояние");
+    Serial.println("  faults             — биты активных аварий");
+    Serial.println("  maint              — вход/выход MAINTENANCE");
+    Serial.println("  ack                — квитировать аварии");
+    Serial.println("  relay pump [ms]    — тест насоса, максимум 30000");
+    Serial.println("  relay gas  [ms]    — тест газ+насос, максимум 5000");
+    Serial.println("  relay off          — снять тест немедленно");
+  } else if (strcmp(cmd, "info") == 0) {
+    auto s = state_get();
+    auto rt = relay_test_state();
+    Serial.printf("fsm=%u mode=%u mains=%d permit_mask=0x%04lX faults=0x%08lX\n",
+                  (unsigned)s.fsm, (unsigned)s.mode, s.mains,
+                  (unsigned long)s.permit_mask, (unsigned long)s.faults);
+    Serial.printf("gas=%d pump=%d test=%d maint_left=%lus\n",
+                  s.gas, s.pump, s.test_active, (unsigned long)s.maint_left_s);
+    if (rt.target != RelayTarget::NONE)
+      Serial.printf("test target=%u left=%ld ms\n", (unsigned)rt.target,
+                    (long)(rt.until_ms - millis()));
+  } else if (strcmp(cmd, "faults") == 0) {
+    uint32_t f = state_get().faults;
+    if (!f) Serial.println("аварий нет");
+    else {
+      Serial.printf("маска 0x%08lX, биты:", (unsigned long)f);
+      for (uint8_t b = 0; b < 32; b++) if (f & (1u << b)) Serial.printf(" %u", b);
+      Serial.println("  (расшифровка — docs/log-format.md)");
+    }
+  } else if (strcmp(cmd, "maint") == 0) {
+    toggle_maint();
+  } else if (strcmp(cmd, "ack") == 0) {
+    faults_ack();
+  } else if (strcmp(cmd, "relay") == 0) {
+    char* what = strtok(nullptr, " \t");
+    if (!what) { Serial.println("relay pump|gas|off [ms]"); return; }
+    if (strcmp(what, "off") == 0) { relay_test_stop(); Serial.println("OK"); return; }
+    RelayTarget t = RelayTarget::NONE;
+    if (strcmp(what, "pump") == 0) t = RelayTarget::PUMP;
+    else if (strcmp(what, "gas") == 0) t = RelayTarget::GAS;
+    if (t == RelayTarget::NONE) { Serial.println("неизвестное реле"); return; }
+    char* arg = strtok(nullptr, " \t");
+    uint32_t ms = arg ? (uint32_t)strtoul(arg, nullptr, 10) : 0;
+    const char* err = nullptr;
+    if (relay_test_start(t, ms, &err)) Serial.println("OK");
+    else Serial.printf("ОТКАЗ %s\n", err);
+  } else {
+    Serial.println("неизвестная команда, help");
+  }
+}
+
+static void serial_console() {
+  static char buf[64];
+  static uint8_t n = 0;
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') {
+      buf[n] = 0; n = 0;
+      if (buf[0]) console_exec(buf);
+    } else if (n < sizeof(buf) - 1) {
+      buf[n++] = c;
+    }
+  }
+}
+
 void loop() {
+  serial_console();
+
   BtnEvent e = hal_button_poll();
   if (e == BtnEvent::SHORT) {
     faults_ack();
@@ -113,7 +184,7 @@ void loop() {
     auto o = ota_status();
     char b1[12], b2[12], b3[12], b4[12], b5[12], b6[12];
     Serial.printf("fsm=%u mode=%u Tb=%s Ts=%s Tr=%s room=%s out=%s tgt=%.1f emf=%s "
-                  "gas=%d pump=%d faults=0x%08lX cyc=%lu/%lu sd=%d rec=%lu | "
+                  "gas=%d pump=%d test=%d faults=0x%08lX cyc=%lu/%lu sd=%d rec=%lu | "
                   "sta=%d ip=%s ap=%d heap=%lu | ota ph=%u pend=%d att=%lu/%lu keys=%u\n",
       (unsigned)s.fsm, (unsigned)s.mode,
       tfmt(s.t_boiler, b1, sizeof(b1)),
@@ -123,7 +194,7 @@ void loop() {
       tfmt(s.t_out,    b5, sizeof(b5)),
       s.cool_target,
       tfmt(s.emf_mv, b6, sizeof(b6), 0),
-      s.gas, s.pump, (unsigned long)s.faults,
+      s.gas, s.pump, s.test_active, (unsigned long)s.faults,
       (unsigned long)s.gas_cycles, (unsigned long)s.pump_cycles,
       sd.history_enabled, (unsigned long)sd.raw_count,
       n.sta_connected, n.ip, n.ap_active,
@@ -135,4 +206,3 @@ void loop() {
   }
   vTaskDelay(pdMS_TO_TICKS(50));
 }
-
