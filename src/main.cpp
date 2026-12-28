@@ -10,6 +10,27 @@
 
 static TaskHandle_t s_net_handle = nullptr;
 
+struct AlarmSt { uint32_t last_faults=0; bool acked=false; uint32_t next_ms=0; uint8_t phase=0; uint32_t ph_ms=0; };
+static AlarmSt& al() { static AlarmSt s; return s; }
+static void alarm_ack() { al().acked = true; }
+
+// Двойной короткий сигнал раз в 10 с, пока есть latch-авария и она не квитирована.
+static void alarm_tick() {
+  uint32_t now = millis();
+  uint32_t f = state_get().faults & heat::LATCH_BITS;
+  AlarmSt& a = al();
+  if (f & ~a.last_faults) a.acked = false;   // новая авария — звук возобновляется
+  a.last_faults = f;
+  if (!f || a.acked) { hal_buzzer(false); a.phase = 0; return; }
+  switch (a.phase) {
+    case 0: if ((int32_t)(now - a.next_ms) >= 0) { hal_buzzer(true);  a.phase=1; a.ph_ms=now; } break;
+    case 1: if (now - a.ph_ms >= 120)          { hal_buzzer(false); a.phase=2; a.ph_ms=now; } break;
+    case 2: if (now - a.ph_ms >= 120)          { hal_buzzer(true);  a.phase=3; a.ph_ms=now; } break;
+    case 3: if (now - a.ph_ms >= 120)          { hal_buzzer(false); a.phase=0; a.next_ms=now+10000; } break;
+  }
+}
+
+
 static void toggle_maint() {
   StateSnapshot s = state_get();
   heat::ControlCommand cmd;
@@ -82,7 +103,8 @@ static void console_exec(char* line) {
     Serial.println("  info               — состояние");
     Serial.println("  faults             — биты активных аварий");
     Serial.println("  maint              — вход/выход MAINTENANCE");
-    Serial.println("  ack                — квитировать аварии");
+    Serial.println("  ack                — квитировать аварии и заглушить зуммер");
+    Serial.println("  ow rescan          — перечислить датчики 1-Wire");
     Serial.println("  relay pump [ms]    — тест насоса, максимум 30000");
     Serial.println("  relay gas  [ms]    — тест газ+насос, максимум 5000");
     Serial.println("  relay off          — снять тест немедленно");
@@ -95,8 +117,7 @@ static void console_exec(char* line) {
     Serial.printf("gas=%d pump=%d test=%d maint_left=%lus\n",
                   s.gas, s.pump, s.test_active, (unsigned long)s.maint_left_s);
     if (rt.target != RelayTarget::NONE)
-      Serial.printf("test target=%u left=%ld ms\n", (unsigned)rt.target,
-                    (long)(rt.until_ms - millis()));
+      Serial.printf("test target=%u left=%ld ms\n", (unsigned)rt.target, (long)(rt.until_ms - millis()));
   } else if (strcmp(cmd, "faults") == 0) {
     uint32_t f = state_get().faults;
     if (!f) Serial.println("аварий нет");
@@ -108,7 +129,11 @@ static void console_exec(char* line) {
   } else if (strcmp(cmd, "maint") == 0) {
     toggle_maint();
   } else if (strcmp(cmd, "ack") == 0) {
-    faults_ack();
+    faults_ack(); alarm_ack();
+  } else if (strcmp(cmd, "ow") == 0) {
+    char* sub = strtok(nullptr, " \t");
+    if (sub && strcmp(sub, "rescan") == 0) { sensors_request_rescan(); Serial.println("OK rescan"); }
+    else Serial.println("ow rescan");
   } else if (strcmp(cmd, "relay") == 0) {
     char* what = strtok(nullptr, " \t");
     if (!what) { Serial.println("relay pump|gas|off [ms]"); return; }
@@ -142,13 +167,14 @@ static void serial_console() {
   }
 }
 
+
 void loop() {
   serial_console();
+  alarm_tick();
 
   BtnEvent e = hal_button_poll();
   if (e == BtnEvent::SHORT) {
-    faults_ack();
-    hal_buzzer(true); delay(80); hal_buzzer(false);
+    faults_ack(); alarm_ack();
   } else if (e == BtnEvent::DOUBLE) {
     toggle_maint();
     hal_buzzer(true); delay(40); hal_buzzer(false);

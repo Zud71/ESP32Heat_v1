@@ -25,8 +25,10 @@ static SensorSnapshot s_snap;
 static volatile uint8_t s_gas_toggles = 0; static volatile bool s_gas_last = false;
 static float s_ext_room = 0; static uint32_t s_ext_room_expiry = 0; static bool s_ext_room_set = false;
 static uint8_t s_bind_rom[8] = {0}; static Role s_bind_role = Role::NONE;
+static volatile bool s_rescan_req = false;
 
 void sensors_configure(const SensorsCfg& c) { s_cfg = c; }
+void sensors_request_rescan() { s_rescan_req = true; }
 
 void sensors_notify_gas(bool on) {
   if (on != s_gas_last) { s_gas_last = on; uint8_t v = s_gas_toggles; s_gas_toggles = (uint8_t)(v + 1); }
@@ -70,6 +72,7 @@ static void enumerate(Bus& b, Role first, Role second) {
   while (b.n < 4 && b.ow->search(a)) {
     if (OneWire::crc8(a,7) != a[7]) continue;
     Dev& d = b.devs[b.n];
+    if (!rom_eq(d.rom, a)) { d = Dev{}; }   // другой датчик в слоте — чистое состояние
     for (int i=0;i<8;i++) d.rom[i] = a[i];
     d.role = (b.n == 0) ? first : (b.n == 1 ? second : Role::NONE);
     if (s_bind_role != Role::NONE && rom_eq(a, s_bind_rom)) d.role = s_bind_role;
@@ -101,9 +104,12 @@ static Dev* find_role(Role r) {
 
 void sensors_task(void*) {
   esp_task_wdt_add(nullptr);
-  uint32_t req_ms = 0; bool waiting = false;
+  uint32_t req_ms = millis() - s_cfg.period_ms;   // первая конверсия сразу, не через 5 с
+  bool waiting = false;
   static uint32_t last_recovery_ms = 0;
-  const uint32_t REARM_MS = 300000UL;
+  static uint32_t last_rescan_ms = 0;
+  const uint32_t REARM_MS  = 300000UL;
+  const uint32_t RESCAN_MS = 30000UL;
 
   for (;;) {
     uint32_t now = millis();
@@ -111,11 +117,16 @@ void sensors_task(void*) {
     const uint32_t stale  = 3 * period;
 
     if (hal_io_paused()) {
-      waiting = false;
-      req_ms = now;
-      esp_task_wdt_reset();
-      vTaskDelay(pdMS_TO_TICKS(100));
-      continue;
+      waiting = false; req_ms = now;
+      esp_task_wdt_reset(); vTaskDelay(pdMS_TO_TICKS(100)); continue;
+    }
+
+    if (s_rescan_req) { s_rescan_req = false; last_rescan_ms = now; sensors_init(); }
+
+    // Hot-plug / отвал датчика котла: роль не найдена — перечисляем раз в 30 с.
+    if (!waiting && find_role(Role::BOILER) == nullptr && (now - last_rescan_ms) >= RESCAN_MS) {
+      last_rescan_ms = now;
+      sensors_init();
     }
 
     if (!waiting && now - req_ms >= period) {
@@ -183,6 +194,8 @@ void sensors_task(void*) {
       if (db) {
         s.boiler_failed = db->failed; s.boiler_errors = db->err;
         s.boiler_age_ms = db->last_ok_ms ? now - db->last_ok_ms : now;
+      } else {
+        s.boiler_failed = true;   // датчик котла отсутствует — это авария, а не тишина
       }
       portENTER_CRITICAL(&s_mux);
       bool ext_ok = s_ext_room_set && (int32_t)(now - s_ext_room_expiry) < 0;

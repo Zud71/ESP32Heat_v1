@@ -11,8 +11,7 @@ struct SensorsCfg {
   uint32_t stuck_ms = 1800000;
 };
 
-// NAN = значения нет (датчик отсутствует, показание отвергнуто или устарело).
-// 0.0 — валидная температура, поэтому как признак отсутствия не используется.
+// NAN = значения нет. 0.0 — валидная температура, как признак отказа не используется.
 struct SensorSnapshot {
   float t_boiler=NAN, t_supply=NAN, t_return=NAN, t_out=NAN, t_room=NAN;
   bool boiler_valid=false, supply_valid=false, return_valid=false, out_valid=false, room_valid=false;
@@ -28,3 +27,4 @@ SensorSnapshot sensors_get();
 void sensors_set_room_external(float t, uint32_t ttl_s);
 void sensors_notify_gas(bool on);
 void sensors_bind(Role role, const uint8_t rom[8]);
+void sensors_request_rescan();   // перечисление по требованию (Serial: ow rescan)
