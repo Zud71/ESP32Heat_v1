@@ -10,6 +10,7 @@ constexpr int RELAY_GAS = 15, RELAY_PUMP = 16, BUZZER = 18;
 constexpr int SIM_STATUS = 21, SIM_PWRKEY = 39, SIM_RESET = 40, SIM_TX = 41, SIM_RX = 42;
 constexpr int RGB_LED = 48;                     // WS2812 на плате rev 1.4
 constexpr int BUTTON = 0, VBAT = 1, MAINS = 2;
+// OW_PWR_EN: верхний PNP-ключ. LOW = питание датчиков подано, HIGH/Z = снято.
 // GPIO14 свободен: на модуле microSD нет концевика Card Detect.
 // GPIO17 свободен: зарядовая помпа удалена из проекта.
 // GPIO38 свободен: на rev 1.4 светодиод на 48.

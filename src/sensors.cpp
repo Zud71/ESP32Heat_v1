@@ -79,7 +79,8 @@ static void enumerate(Bus& b, Role first, Role second) {
 }
 
 void sensors_init() {
-  digitalWrite(pins::OW_PWR_EN, HIGH);
+  // Верхний PNP-ключ: LOW = питание датчиков подано.
+  digitalWrite(pins::OW_PWR_EN, LOW);
   delay(50);
   dt_b.begin(); dt_l.begin(); dt_o.begin();
   dt_b.setWaitForConversion(false); dt_l.setWaitForConversion(false); dt_o.setWaitForConversion(false);
@@ -162,8 +163,9 @@ void sensors_task(void*) {
 
       if (need_recovery) {
         last_recovery_ms = now;
-        digitalWrite(pins::OW_PWR_EN, LOW);  vTaskDelay(pdMS_TO_TICKS(300));
-        digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(200));
+        // PNP: HIGH = питание снято, LOW = подано.
+        digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(300));
+        digitalWrite(pins::OW_PWR_EN, LOW);  vTaskDelay(pdMS_TO_TICKS(200));
         sensors_init();
       }
 

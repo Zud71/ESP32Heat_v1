@@ -16,7 +16,8 @@ static float s_vbat = 0.0f;
 void hal_safe_gpio_first() {
   pinMode(pins::RELAY_GAS, OUTPUT);  digitalWrite(pins::RELAY_GAS, LOW);
   pinMode(pins::RELAY_PUMP, OUTPUT); digitalWrite(pins::RELAY_PUMP, LOW);
-  pinMode(pins::OW_PWR_EN, OUTPUT);  digitalWrite(pins::OW_PWR_EN, LOW);
+  // Верхний PNP-ключ датчиков: HIGH = питание снято до инициализации.
+  pinMode(pins::OW_PWR_EN, OUTPUT);  digitalWrite(pins::OW_PWR_EN, HIGH);
   // Карту сразу deselect: до SD.begin она не должна слушать шум на шине.
   pinMode(pins::SD_CS, OUTPUT);      digitalWrite(pins::SD_CS, HIGH);
 }
