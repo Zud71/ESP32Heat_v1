@@ -120,7 +120,6 @@ bool cfg_validate(const Config& c) {
   if (!(c.cool_min <= c.wx_base && c.wx_base <= c.cool_max)) return false;
   if (!(c.frost_on + c.frost_hyst <= c.room_sp)) return false;
   if (!(c.flow_dt_low < c.flow_dt_high)) return false;
-  if (!(c.v_closed_max < c.v_open_min)) return false;
   if (c.pi_trim < 0 || c.pi_trim > 30) return false;
   if (c.ow_period < 2 || c.ow_period > 10) return false;
   return true;

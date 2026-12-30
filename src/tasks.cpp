@@ -93,12 +93,24 @@ void cfg_load() {
     cfg_save();
     was_reset = true;
   }
-  { Preferences p; p.begin("room", false); if (p.isKey("fb")) p.remove("fb"); p.end(); }
+
+  // Уборка ключей, удалённых из схемы. Только при версионном сбросе,
+  // чтобы не открывать namespace'ы на запись при каждом старте.
+  { Preferences p; p.begin("room", false); p.remove("fb"); p.remove("hyst"); p.end(); }
+  if (was_reset) {
+    { Preferences p; p.begin("inner", false); p.clear(); p.end(); }
+    { Preferences p; p.begin("cool", false); p.remove("min_always"); p.end(); }
+    { Preferences p; p.begin("wx", false);
+      p.remove("tau"); p.remove("stale"); p.remove("sp_hyst"); p.end(); }
+    { Preferences p; p.begin("sens", false); p.remove("stale_room"); p.end(); }
+    { Preferences p; p.begin("diag", false);
+      p.remove("v_cl_max"); p.remove("v_open_min");
+      p.remove("cnt_base"); p.remove("cnt_warn_x"); p.end(); }
+    Serial.println("[CFG] удалённые ключи вычищены из NVS");
+  }
 
   s_ctrl.begin(g_cfg, millis());
   cfg_reconfigure();
-  // После begin(): он обнуляет FaultReg. Бит live, нагрев не блокирует —
-  // дефолты безопасны. Живёт до перезагрузки с валидным конфигом.
   s_ctrl.set_live(heat::F_CONFIG, was_reset);
 }
 

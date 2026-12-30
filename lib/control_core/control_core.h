@@ -6,7 +6,6 @@ namespace heat {
 
 enum class Mode : uint8_t { AUTO, MANUAL, OFF, SUMMER, MAINT };
 enum class Source : uint8_t { ROOM, COOLANT };
-enum class InnerMode : uint8_t { HYST, TPWM };
 enum class RoomFallback : uint8_t { COOLANT_FIXED, STOP, LAST };
 enum class FsmState : uint8_t {
   BOOT, SELFTEST, STANDBY, PUMP_LEAD, HEAT_ON, PUMP_LAG,
@@ -17,27 +16,23 @@ struct Config {
   Mode mode = Mode::AUTO;
   Source source = Source::ROOM;
   RoomFallback room_fallback = RoomFallback::COOLANT_FIXED;
-  float room_sp = 22.0f, room_hyst = 0.3f;
+  float room_sp = 22.0f;
   float pi_kp = 15.0f; uint32_t pi_ti = 15000, pi_sample = 300; float pi_db = 0.2f;
   float pi_trim = 15.0f;
   float cool_sp = 55, cool_hyst = 1, cool_min = 33, cool_max = 80;
   float cool_alarm = 87, cool_alarm_clr = 75;
-  bool min_always = false;
-  InnerMode inner = InnerMode::HYST; uint32_t inner_period = 1200;
   // pump_lead не используется: насос включается одновременно с газом.
   // pump_lag — выбег после ухода температуры ниже cool.min.
   uint32_t pump_lead = 0, pump_lag = 420, pump_ex_s = 30, pump_ex_d = 7;
   bool wx_en = true; float wx_base = 33, wx_k = 1.0f, wx_ref = 0;
-  uint32_t wx_tau = 1800, wx_stale = 3600; float wx_sp_hyst = 2;
   bool frost_en = true; float frost_on = 5, frost_hyst = 2, frost_target = 45;
   uint32_t ow_period = 5, ow_retry = 3, boiler_fail_tries = 3;
-  uint32_t stuck_timeout = 1800, stale_room = 900;
+  uint32_t stuck_timeout = 1800;
   float cross_dT = 15; uint32_t cross_delay = 120;
   float flow_dt_low = 2, flow_dt_high = 30, flow_rate = 3;
   uint32_t settle_pump = 300, settle_burn = 180;
   float ne_dT = 3; uint32_t ne_t = 300;
-  float v_closed_max = 20, v_open_min = 150, emf_min = 250; uint32_t emf_delay = 60;
-  float contact_base = 8, contact_warn_x = 2.0f;
+  float emf_min = 250; uint32_t emf_delay = 60;
   bool diag_required = true;
 };
 
@@ -170,7 +165,6 @@ public:
   bool gas_on() const { return guard_.on; }
   void set_mode(Mode m) { mode_ = m; cfg_mode_seen_ = m; }
 
-  // Наработка реле: переживает перезагрузку через NVS.
   ResourceCounters resource() const { return {gas_cyc_, pump_cyc_, gas_ms_, pump_ms_}; }
   void resource_restore(const ResourceCounters& r) {
     gas_cyc_ = r.gas_cyc; pump_cyc_ = r.pump_cyc;

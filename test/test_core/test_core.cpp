@@ -81,7 +81,8 @@ void test_room_lost_does_not_inhibit() {
 void test_cfg_invariants() {
   Config c; TEST_ASSERT_TRUE(cfg_validate(c));
   c=Config{}; c.cool_alarm_clr=90; TEST_ASSERT_FALSE(cfg_validate(c));
-  c=Config{}; c.v_closed_max=200; TEST_ASSERT_FALSE(cfg_validate(c));
+  c=Config{}; c.ow_period=20;    TEST_ASSERT_FALSE(cfg_validate(c));
+  c=Config{}; c.pi_trim=50;      TEST_ASSERT_FALSE(cfg_validate(c));
 }
 
 void test_weather_and_sensor() {
