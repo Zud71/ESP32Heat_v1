@@ -43,7 +43,7 @@ enum class ErrCode : uint8_t {
 static constexpr uint8_t ERR_COUNT = 36;
 struct ErrInfo { const char* code; uint8_t severity; bool latch; const char* action; uint8_t priority; };
 static constexpr ErrInfo ERR_TABLE[ERR_COUNT] = {
-  {"E_SENSOR_BOILER", 3, true, "STOP_GAS", 1},
+  {"E_SENSOR_BOILER", 3, false, "STOP_GAS", 1},
   {"E_BOILER_OVERTEMP", 3, true, "STOP_GAS", 1},
   {"E_CROSSCHECK", 3, true, "STOP_GAS", 1},
   {"E_NO_FLOW", 3, true, "STOP_GAS_PUMP_OFF", 1},
@@ -52,7 +52,7 @@ static constexpr ErrInfo ERR_TABLE[ERR_COUNT] = {
   {"E_RELAY_WELDED", 3, true, "STOP_GAS", 1},
   {"E_HEARTBEAT_LOST", 3, true, "STOP_GAS", 1},
   {"E_BOILER_UNDERTEMP", 0, false, "LOG", 4},
-  {"E_NO_FLAME", 1, false, "INHIBIT_HEAT", 2},
+  {"E_NO_FLAME", 1, false, "LOG", 2},
   {"E_CONTACT_DEGRADED", 1, false, "LOG", 3},
   {"E_MAINS_LOST", 3, false, "STOP_GAS_HW", 1},
   {"E_BATTERY_LOW", 1, false, "LOG", 2},

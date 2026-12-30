@@ -1,14 +1,14 @@
 code,severity,latch,action,trigger,clear_condition,notify,buzzer,priority
-E_SENSOR_BOILER,CRIT,yes,STOP_GAS,"CRC/обрыв/диапазон/stuck/power-on сигнатура основного датчика; 3 попытки recovery не помогли","датчик валиден + локальный ACK",sms+ha,continuous,1
+E_SENSOR_BOILER,CRIT,no,STOP_GAS,"CRC/обрыв/диапазон/stuck/power-on сигнатура основного датчика; 3 попытки recovery не помогли","датчик валиден — снимается автоматически, нагрев возобновляется",sms+ha,continuous,1
 E_BOILER_OVERTEMP,CRIT,yes,STOP_GAS,"T_boiler >= cool.alarm","T_boiler < cool.alarm_clear + локальный ACK",sms+ha,continuous,1
 E_CROSSCHECK,CRIT,yes,STOP_GAS,"T_supply - T_boiler > cross.delta дольше cross.delay","устранено + локальный ACK",sms+ha,continuous,1
 E_NO_FLOW,CRIT,yes,STOP_GAS_PUMP_OFF,"dT > flow.dt_high или rate > flow.rate при burn >= flow.settle_burn","устранено + локальный ACK",sms+ha,continuous,1
 E_NO_CIRCULATION,FAULT,yes,STOP_GAS,"pump >= flow.settle_pump и burn >= flow.settle_burn и dT < flow.dt_low","устранено + локальный ACK",sms+ha,continuous,1
 E_RELAY_NO_EFFECT,FAULT,yes,STOP_GAS,"запрос тепла diag.ne_t с; dT_supply < diag.ne_dT","устранено + локальный ACK",sms+ha,continuous,1
-E_RELAY_WELDED,CRIT,yes,STOP_GAS,"команда OPEN; но V_contact указывает на ток","сервис + локальный ACK",sms+ha,continuous,1
-E_HEARTBEAT_LOST,CRIT,yes,STOP_GAS,"safety_monitor не видит обновления control > 500 мс","перезагрузка + SELFTEST ok",ha,continuous,1
+E_RELAY_WELDED,CRIT,yes,STOP_GAS,"резерв: детекция по падению на контакте не реализована","сервис + ACK",sms+ha,continuous,1
+E_HEARTBEAT_LOST,CRIT,yes,STOP_GAS,"safety_task не видит обновления control > 500 мс","heartbeat восстановлен + ACK",ha,continuous,1
 E_BOILER_UNDERTEMP,INFO,no,LOG,"T_boiler < 5 при режиме нагрева","T_boiler > 10",ha,none,4
-E_NO_FLAME,WARN,no,INHIBIT_HEAT,"ЭДС < diag.emf_flame_min дольше diag.emf_delay при запросе тепла","ЭДС восстановлена",sms+ha,short,2
+E_NO_FLAME,WARN,no,LOG,"ЭДС вне окна diag.emf_flame_min…1000 мВ дольше diag.emf_delay при замкнутом реле","ЭДС в окне — снимается автоматически",sms+ha,short,2
 E_CONTACT_DEGRADED,WARN,no,LOG,"V_closed > diag.contact_base * diag.contact_warn_x","V_closed в норме 10 мин",ha,short,3
 E_MAINS_LOST,CRIT,no,STOP_GAS_HW,"MAIN Present=0 дольше 2 с","restore + SELFTEST ok",sms,short,1
 E_BATTERY_LOW,WARN,no,LOG,"VBAT < 3.4 В","VBAT > 3.6 В",sms,short,2
@@ -33,5 +33,5 @@ E_SIM_PIN,WARN,no,QUEUE_SMS,"SIM требует PIN","PIN принят",ha,none,
 E_SMS_RATE,INFO,no,DROP,"превышен gsm.rate_min/rate_hour","окно сброшено",none,none,4
 E_MAINT_TIMEOUT,INFO,no,EXIT_MAINT,"MAINT > 30 мин","авто",ha,none,4
 E_PUMP_CURRENT,WARN,no,LOG,"резерв: ток насоса вне диапазона","резерв",ha,none,3
-E_DIAG_ABSENT,FAULT,no,INHIBIT_HEAT,"ADS1115 недоступен при diag.required=true","ADC восстановлен",ha,short,2
-E_SAFETY_MISMATCH,CRIT,yes,STOP_GAS,"safety_monitor обнаружил замкнутое реле при снятом permit","перезагрузка + SELFTEST ok",sms+ha,continuous,1
+E_DIAG_ABSENT,FAULT,no,INHIBIT_HEAT,"резерв: внутренний ADC недоступен при diag.required=true (сейчас не срабатывает)","ADC восстановлен",ha,short,2
+E_SAFETY_MISMATCH,CRIT,yes,STOP_GAS,"реле замкнуто при снятой команде, 3 подтверждения подряд (неповиновение железа)","условия здоровы + ACK",sms+ha,continuous,1
