@@ -17,9 +17,9 @@ static void alarm_ack() { al().acked = true; }
 // Двойной короткий сигнал раз в 10 с, пока есть latch-авария и она не квитирована.
 static void alarm_tick() {
   uint32_t now = millis();
-  uint32_t f = state_get().faults & heat::LATCH_BITS;
+  uint32_t f = state_get().faults & heat::HEAT_INHIBIT_BITS;
   AlarmSt& a = al();
-  if (f & ~a.last_faults) a.acked = false;   // новая авария — звук возобновляется
+  if (f & ~a.last_faults) a.acked = false;   // новый отказ — звук возобновляется
   a.last_faults = f;
   if (!f || a.acked) { hal_buzzer(false); a.phase = 0; return; }
   switch (a.phase) {

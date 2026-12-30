@@ -13,6 +13,7 @@ struct Runner {
   uint32_t now = 0;
   bool boiler_ok = true, room_ok = true, out_ok = true;
   heat::ControlOut out;
+  bool boiler_failed = false;
 
   void begin() { cfg.diag_required = false; ctrl.begin(cfg, 0); }
 
@@ -32,6 +33,7 @@ struct Runner {
     in.t_room = (float)plant.t_room;
     in.diag_available = false;
     in.heartbeat_alive = true;
+    in.boiler_failed = boiler_failed;
     return in;
   }
 
@@ -43,6 +45,26 @@ struct Runner {
 
   void run(uint32_t seconds) { for (uint32_t i = 0; i < seconds; i++) tick(); }
 };
+
+void test_sensor_fault_live_auto_resume() {
+  Runner r; r.begin();
+  r.run(1800);
+  TEST_ASSERT_TRUE(r.out.gas_cycles > 0);
+
+  r.boiler_ok = false; r.boiler_failed = true;
+  r.run(10);
+  TEST_ASSERT_TRUE(r.out.faults & heat::F_SENSOR_BOILER);
+  TEST_ASSERT_FALSE(r.out.gas);
+  TEST_ASSERT_EQUAL(heat::FsmState::FAULT, r.out.fsm);
+
+  // датчик вернулся — БЕЗ квитирования
+  r.boiler_ok = true; r.boiler_failed = false;
+  r.plant.t_w = 30.0;
+  r.run(120);
+  TEST_ASSERT_FALSE(r.out.faults & heat::F_SENSOR_BOILER);
+  TEST_ASSERT_NOT_EQUAL(heat::FsmState::FAULT, r.out.fsm);
+  TEST_ASSERT_TRUE(r.out.gas);
+}
 
 // Регрессия на клинч "насос ↔ разрешение": газ обязан зажечься с холодного старта.
 void test_gas_ignites_from_cold() {

@@ -61,7 +61,8 @@ FsmState Fsm::step(const FsmIn& in, const Config& c, uint32_t now_ms) {
   if (!in.mains)        { go(FsmState::PWR_FAIL); return st; }
   if (st == FsmState::SELFTEST) { if (in.selftest_ok) go(FsmState::STANDBY); return st; }
   if (st == FsmState::PWR_FAIL) { if (in.mains) go(FsmState::SELFTEST); return st; }
-  if (st == FsmState::FAULT) return st;
+  // Выход из FAULT после снятия latch — через SELFTEST, с перепроверкой условий.
+  if (st == FsmState::FAULT) { if (!in.fault_latched) go(FsmState::SELFTEST); return st; }
   if (in.ota_req)   { go(FsmState::OTA);   return st; }
   if (in.maint_req) { go(FsmState::MAINT); return st; }
   if (st == FsmState::MAINT || st == FsmState::OTA) return st;
@@ -154,6 +155,11 @@ void Controller::begin(const Config& c, uint32_t now_ms) {
   cfg_dirty_ = false;
 }
 
+void Controller::monitor_gas_off(uint32_t now_ms) {
+  if (guard_.on) { guard_.set(false, now_ms); gas_on_ms_ = 0; }
+  ne_armed_ = false;
+}
+
 void Controller::external_gas_off(uint32_t now_ms) {
   if (guard_.on) { guard_.set(false, now_ms); gas_on_ms_ = 0; }
   fr_.latch(F_SAFETY_MISMATCH);
@@ -184,10 +190,11 @@ void Controller::reconfigure(const Config& c) {
 uint32_t Controller::ack(const Config& c, const ControlIn& in) {
   uint32_t clearable = 0;
   if (in.boiler_valid && in.t_boiler < c.cool_alarm_clr) clearable |= F_OVERTEMP;
-  if (in.boiler_valid && !in.boiler_failed)              clearable |= F_SENSOR_BOILER;
   if (!(in.supply_valid && in.boiler_valid && in.t_supply - in.t_boiler > c.cross_dT)) clearable |= F_CROSSCHECK;
   if (!(in.supply_valid && in.return_valid && in.t_supply - in.t_return > c.flow_dt_high)) clearable |= F_NO_FLOW;
   if (in.boiler_valid && (!in.diag_available || !in.diag_welded)) clearable |= F_RELAY_WELDED | F_RELAY_NO_EFFECT;
+  if (in.boiler_valid && in.mains && in.heartbeat_alive && in.t_boiler < c.cool_alarm_clr)
+    clearable |= F_SAFETY_MISMATCH | F_HEARTBEAT;
   return fr_.ack(clearable);
 }
 
@@ -199,15 +206,15 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   fr_.set_live(F_ROOM_ALL_LOST, c.source == Source::ROOM && !in.room_valid);
   fr_.set_live(F_DIAG_ABSENT, c.diag_required && !in.diag_available);
   fr_.set_live(F_CONTACT_DEGRADED, in.diag_available && in.diag_degraded);
+  // Отказ датчика котла — live: уходит сам при возврате, нагрев возобновляется.
+  fr_.set_live(F_SENSOR_BOILER, in.boiler_failed);
 
-  // F_NO_FLAME — только предупреждение (не входит в HEAT_INHIBIT_BITS).
   if (guard_.on && in.diag_available && !in.diag_flame) {
     if (!noflame_since_) noflame_since_ = now;
     fr_.set_live(F_NO_FLAME, now - noflame_since_ >= c.emf_delay * 1000);
   } else { noflame_since_ = 0; fr_.set_live(F_NO_FLAME, false); }
 
   if (in.boiler_valid && in.t_boiler >= c.cool_alarm) fr_.latch(F_OVERTEMP);
-  if (in.boiler_failed) fr_.latch(F_SENSOR_BOILER);
   if (in.diag_available && in.diag_welded) fr_.latch(F_RELAY_WELDED);
   if (!in.heartbeat_alive) fr_.latch(F_HEARTBEAT);
 
@@ -230,7 +237,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   } else flow_since_ = 0;
   rate_prev_ = in.t_supply; rate_ms_ = now;
 
-  // Медленная диагностика отсутствия нагрева (5–10 мин), как договорились.
   if (guard_.on) {
     if (!ne_armed_) { ne_armed_ = true; ne_ref_ = in.t_boiler; }
     if (gas_on_ms_ && now - gas_on_ms_ >= c.ne_t * 1000 && in.boiler_valid &&
@@ -258,7 +264,7 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
       pi_last_ = now;
       pi_.step(c.room_sp, in.t_room, now, inhibit);
     }
-    target = ff + pi_.out;          // pi_.out >= 0 => target >= погодного пола
+    target = ff + pi_.out;
     if (target < ff) target = ff;
   } else if (c.source == Source::ROOM && !in.room_valid) {
     switch (c.room_fallback) {
@@ -273,8 +279,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (target > c.cool_max) target = c.cool_max;
   last_target_ = target;
 
-  // Гистерезис как в рабочем коде: ON при котёл+cool_hyst < уставка,
-  // OFF при max(котёл, обратка) > уставка, иначе удержание.
   bool demand = false;
   if (in.boiler_valid) {
     float hot = in.t_boiler;
@@ -346,4 +350,4 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   o.cfg_dirty = cfg_dirty_; cfg_dirty_ = false;
   return o;
 }
-} // namespace heat
+}

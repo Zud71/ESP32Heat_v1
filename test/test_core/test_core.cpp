@@ -53,14 +53,24 @@ void test_pi_hold_and_clamp() {
 
 void test_fault_reg_ack() {
   FaultReg r;
-  r.latch(F_OVERTEMP | F_SENSOR_BOILER | F_HEARTBEAT);
+  r.latch(F_OVERTEMP | F_RELAY_WELDED | F_HEARTBEAT);
   r.set_live(F_ROOM_ALL_LOST, true);
   TEST_ASSERT_TRUE(heat_inhibited(r.active()));
-  uint32_t cleared = r.ack(F_OVERTEMP | F_SENSOR_BOILER);
-  TEST_ASSERT_EQUAL_UINT32(F_OVERTEMP|F_SENSOR_BOILER, cleared);
+  uint32_t cleared = r.ack(F_OVERTEMP | F_RELAY_WELDED);
+  TEST_ASSERT_EQUAL_UINT32(F_OVERTEMP|F_RELAY_WELDED, cleared);
   TEST_ASSERT_TRUE(r.active() & F_HEARTBEAT);
   r.set_live(F_ROOM_ALL_LOST, false);
   TEST_ASSERT_TRUE(heat_inhibited(r.active()));
+}
+
+void test_sensor_fault_is_live() {
+  FaultReg r;
+  r.latch(F_SENSOR_BOILER);
+  TEST_ASSERT_EQUAL_UINT32(0, r.latched);          // больше не защёлкивается
+  r.set_live(F_SENSOR_BOILER, true);
+  TEST_ASSERT_TRUE(heat_inhibited(r.active()));    // но нагрев запрещает
+  r.set_live(F_SENSOR_BOILER, false);
+  TEST_ASSERT_FALSE(heat_inhibited(r.active()));   // и снимается сама
 }
 
 void test_room_lost_does_not_inhibit() {

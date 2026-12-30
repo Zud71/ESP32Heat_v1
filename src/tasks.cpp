@@ -126,6 +126,8 @@ uint32_t faults_ack() {
   SensorSnapshot ss = sensors_get(); DiagSnapshot d = diag_get();
   heat::ControlIn in;
   in.now_ms = millis();
+  in.mains = hal_mains_present();
+  in.heartbeat_alive = hal_beat_age_ms() < 500;
   in.boiler_valid = ss.boiler_valid; in.supply_valid = ss.supply_valid; in.return_valid = ss.return_valid;
   in.t_boiler = ss.t_boiler; in.t_supply = ss.t_supply; in.t_return = ss.t_return;
   in.boiler_failed = ss.boiler_failed;
@@ -262,6 +264,7 @@ void control_task(void*) {
 
 void safety_task(void*) {
   esp_task_wdt_add(nullptr);
+  uint8_t disobey = 0;
   for (;;) {
     uint32_t now = millis();
     bool hb = hal_beat_age_ms() < 500;
@@ -269,11 +272,10 @@ void safety_task(void*) {
 
     if (hal_gas_read()) {
       SensorSnapshot ss = sensors_get();
-      RelayTestState rt = relay_test_state();
-      bool testing = (rt.target != RelayTarget::NONE);
+      bool testing = (relay_test_state().target == RelayTarget::GAS);
+      bool commanded = s_ctrl.gas_on() || testing;
       bool safe;
       if (testing) {
-        // Сеть не требуется: катушка питается от 5V_MAINS по схеме.
         safe = !(s_ctrl.faults() & TEST_BLOCK_MASK) && hb &&
                (!ss.boiler_valid || ss.t_boiler < g_cfg.cool_alarm);
       } else {
@@ -281,11 +283,24 @@ void safety_task(void*) {
                ss.t_boiler < g_cfg.cool_alarm &&
                !heat::heat_inhibited(s_ctrl.faults()) && hb;
       }
-      if (!safe) {
+
+      if (!commanded) {
+        // Реле замкнуто вопреки снятой команде — неповиновение железа.
+        // Гасим сразу, latch ставим только после 3 подряд подтверждений,
+        // чтобы не поймать микроокно между решением контроллера и записью пина.
         hal_gas(false);
-        if (testing) relay_test_stop();
-        s_ctrl.external_gas_off(now);
+        if (++disobey >= 3) { s_ctrl.external_gas_off(now); disobey = 0; }
+      } else {
+        disobey = 0;
+        if (!safe) {
+          // Штатное снятие по условию безопасности: гасим и синхронизируем
+          // контроллер, но latch НЕ ставим — это не отказ железа.
+          hal_gas(false);
+          s_ctrl.monitor_gas_off(now);
+        }
       }
+    } else {
+      disobey = 0;
     }
     hal_wdt_reset();
     vTaskDelay(pdMS_TO_TICKS(100));

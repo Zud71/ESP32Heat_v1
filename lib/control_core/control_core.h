@@ -56,11 +56,13 @@ enum FaultBit : uint32_t {
   F_CONTACT_DEGRADED = 1u << 13,
 };
 
-constexpr uint32_t LATCH_BITS = F_OVERTEMP | F_SENSOR_BOILER | F_CROSSCHECK | F_NO_FLOW |
-                                F_HEARTBEAT | F_RELAY_NO_EFFECT | F_RELAY_WELDED | F_SAFETY_MISMATCH;
-// F_NO_FLAME — предупреждение, не стоп: погасший запальник и так механически
-// закрывает основной клапан. Медленный стоп отсутствия нагрева — через ne_t.
-constexpr uint32_t HEAT_INHIBIT_BITS = LATCH_BITS | F_DIAG_ABSENT;
+// Latch — только аппаратные/тепловые аварии, требующие квитирования.
+constexpr uint32_t LATCH_BITS = F_OVERTEMP | F_CROSSCHECK | F_NO_FLOW | F_HEARTBEAT |
+                                F_RELAY_NO_EFFECT | F_RELAY_WELDED | F_SAFETY_MISMATCH;
+
+// F_SENSOR_BOILER — live: снимается сама при возврате датчика, нагрев возобновляется
+// без квитирования. F_NO_FLAME — предупреждение, нагрев не стопит.
+constexpr uint32_t HEAT_INHIBIT_BITS = LATCH_BITS | F_DIAG_ABSENT | F_SENSOR_BOILER;
 
 struct FaultReg {
   uint32_t latched = 0, live = 0;
@@ -157,6 +159,7 @@ public:
   uint32_t ack(const Config& c, const ControlIn& in);
   void latch(uint32_t bits) { fr_.latch(bits); }
   void external_gas_off(uint32_t now_ms);
+  void monitor_gas_off(uint32_t now_ms);
   void force_off(uint32_t now_ms);
   void reconfigure(const Config& c);
   uint32_t faults() const { return fr_.active(); }
