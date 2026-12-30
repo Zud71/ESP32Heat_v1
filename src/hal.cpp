@@ -22,11 +22,12 @@ void hal_safe_gpio_first() {
   pinMode(pins::SD_CS, OUTPUT);      digitalWrite(pins::SD_CS, HIGH);
 }
 
-static void adc_setup(int pin, adc_attenuation_t att) {
-  analogSetPinAttenuation(pin, att);   // желаемая аттенюация
-  analogReadMilliVolts(pin);           // первое чтение подключает канал
-  analogSetPinAttenuation(pin, att);   // повторная установка на подключённом канале
-  analogReadMilliVolts(pin);           // чтение уже с новой аттенюацией
+// Только подключение канала к ADC-шине. Аттенюацию не трогаем:
+// дефолтные 11 dB дают диапазон ~0..3.1 В и разрешение ~0.8 мВ,
+// чего для порога пламени 250 мВ более чем достаточно.
+static void adc_setup(int pin) {
+  analogReadMilliVolts(pin);
+  analogReadMilliVolts(pin);
 }
 
 void hal_init() {
@@ -34,9 +35,9 @@ void hal_init() {
   analogReadResolution(12);
   pinMode(pins::BUTTON, INPUT_PULLUP);
 
-  adc_setup(pins::EMF_SENSE, ADC_0db);    // ~0..950 мВ, ЭДС 250..750 мВ
-  adc_setup(pins::MAINS, ADC_11db);       // ~0..3.1 В, делитель даёт 2.5 В
-  adc_setup(pins::VBAT, ADC_11db);
+  adc_setup(pins::EMF_SENSE);
+  adc_setup(pins::MAINS);
+  adc_setup(pins::VBAT);
 
   ledcAttach(pins::BUZZER, 2000, 10);
   ledcWrite(pins::BUZZER, 0);

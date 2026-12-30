@@ -152,8 +152,8 @@ void test_reconfigure_clamps_trim_live() {
   TEST_ASSERT_TRUE(o.trim >= -5.0f);
 }
 
-// ---------- выбег насоса при STOP ----------
-void test_stop_runs_pump_down() {
+// Насос работает, пока котёл горячий, даже после STOP.
+void test_stop_keeps_pump_while_hot() {
   Config c = base_cfg();
   Controller ct; ct.begin(c, 0);
   uint32_t t = 0; ControlOut o;
@@ -165,16 +165,36 @@ void test_stop_runs_pump_down() {
   ct.force_off(t);
   Config eff = c; apply_override(eff, ov);
 
-  t += 1000; o = ct.step(eff, warm(t));
+  for (int i = 0; i < 600; i++) { t += 1000; o = ct.step(eff, warm(t)); }
   TEST_ASSERT_FALSE(o.gas);
-  TEST_ASSERT_TRUE(o.pump);
-
-  for (int i = 0; i < 200; i++) { t += 1000; o = ct.step(eff, warm(t)); }
-  TEST_ASSERT_TRUE(o.pump);
-
-  for (int i = 0; i < 150; i++) { t += 1000; o = ct.step(eff, warm(t)); }
-  TEST_ASSERT_FALSE(o.pump);
+  TEST_ASSERT_TRUE(o.pump);            // T=40 >= cool.min=33
   TEST_ASSERT_EQUAL(FsmState::OFF_SUMMER, o.fsm);
+}
+
+// Ниже cool.min насос выбегает pump_lag секунд и гаснет.
+void test_pump_runon_below_min() {
+  Config c = base_cfg();
+  Controller ct; ct.begin(c, 0);
+  uint32_t t = 0; ControlOut o;
+  for (int i = 0; i < 900; i++) { t += 1000; o = ct.step(c, warm(t)); }
+
+  Override ov; ControlCommand s; s.type = CmdType::STOP; s.priority = (uint8_t)CmdSource::STOP;
+  ov = apply_command(ov, s, t);
+  ct.force_off(t);
+  Config eff = c; apply_override(eff, ov);
+
+  ControlIn cold = warm(t);
+  cold.t_boiler = 30; cold.t_supply = 29.5f; cold.t_return = 28;
+
+  t += 1000; o = ct.step(eff, cold);
+  TEST_ASSERT_FALSE(o.gas);
+  TEST_ASSERT_TRUE(o.pump);            // выбег начался
+
+  for (int i = 0; i < 300; i++) { t += 1000; cold.now_ms = t; o = ct.step(eff, cold); }
+  TEST_ASSERT_TRUE(o.pump);            // 301 с < 420 с
+
+  for (int i = 0; i < 200; i++) { t += 1000; cold.now_ms = t; o = ct.step(eff, cold); }
+  TEST_ASSERT_FALSE(o.pump);           // 501 с > 420 с
 }
 
 int main() {
@@ -189,6 +209,7 @@ int main() {
   RUN_TEST(test_local_set_does_not_clear_stop);
   RUN_TEST(test_reconfigure_keeps_latched_faults);
   RUN_TEST(test_reconfigure_clamps_trim_live);
-  RUN_TEST(test_stop_runs_pump_down);
+  RUN_TEST(test_stop_keeps_pump_while_hot);
+  RUN_TEST(test_pump_runon_below_min);
   return UNITY_END();
 }

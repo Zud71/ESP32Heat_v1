@@ -20,7 +20,7 @@ export const CFG_DEFAULTS = {
   "inner.mode": "HYST",
   "inner.period": 1200,
   "pump.lead": 0,
-  "pump.lag": 300,
+  "pump.lag": 420,
   "pump.exercise_s": 30,
   "pump.exercise_d": 7,
   "weather.enabled": true,

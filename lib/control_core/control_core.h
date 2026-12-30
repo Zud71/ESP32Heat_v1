@@ -24,7 +24,9 @@ struct Config {
   float cool_alarm = 87, cool_alarm_clr = 75;
   bool min_always = false;
   InnerMode inner = InnerMode::HYST; uint32_t inner_period = 1200;
-  uint32_t pump_lead = 0, pump_lag = 300, pump_ex_s = 30, pump_ex_d = 7;
+  // pump_lead не используется: насос включается одновременно с газом.
+  // pump_lag — выбег после ухода температуры ниже cool.min.
+  uint32_t pump_lead = 0, pump_lag = 420, pump_ex_s = 30, pump_ex_d = 7;
   bool wx_en = true; float wx_base = 33, wx_k = 1.0f, wx_ref = 0;
   uint32_t wx_tau = 1800, wx_stale = 3600; float wx_sp_hyst = 2;
   bool frost_en = true; float frost_on = 5, frost_hyst = 2, frost_target = 45;
@@ -56,12 +58,8 @@ enum FaultBit : uint32_t {
   F_CONTACT_DEGRADED = 1u << 13,
 };
 
-// Latch — только аппаратные/тепловые аварии, требующие квитирования.
 constexpr uint32_t LATCH_BITS = F_OVERTEMP | F_CROSSCHECK | F_NO_FLOW | F_HEARTBEAT |
                                 F_RELAY_NO_EFFECT | F_RELAY_WELDED | F_SAFETY_MISMATCH;
-
-// F_SENSOR_BOILER — live: снимается сама при возврате датчика, нагрев возобновляется
-// без квитирования. F_NO_FLAME — предупреждение, нагрев не стопит.
 constexpr uint32_t HEAT_INHIBIT_BITS = LATCH_BITS | F_DIAG_ABSENT | F_SENSOR_BOILER;
 
 struct FaultReg {
@@ -175,6 +173,7 @@ private:
   uint32_t gas_on_ms_ = 0, pump_on_ms_ = 0, last_ex_ = 0, maint_since_ = 0;
   uint32_t cross_since_ = 0, flow_since_ = 0, noflame_since_ = 0;
   uint32_t rate_ms_ = 0, pi_last_ = 0, acc_ms_ = 0;
+  uint32_t below_since_ = 0, exercise_until_ = 0;
   float rate_prev_ = 0, ne_ref_ = 0, last_target_ = 55;
   bool ne_armed_ = false, pump_prev_ = false;
   uint32_t gas_cyc_ = 0, pump_cyc_ = 0;

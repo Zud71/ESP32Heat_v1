@@ -23,7 +23,7 @@ static_assert(Config{}.min_always == false, "schema drift: cool.min_maintain_alw
 static_assert((uint8_t)Config{}.inner == 0, "schema drift: inner.mode");
 static_assert(Config{}.inner_period == 1200, "schema drift: inner.period");
 static_assert(Config{}.pump_lead == 0, "schema drift: pump.lead");
-static_assert(Config{}.pump_lag == 300, "schema drift: pump.lag");
+static_assert(Config{}.pump_lag == 420, "schema drift: pump.lag");
 static_assert(Config{}.pump_ex_s == 30, "schema drift: pump.exercise_s");
 static_assert(Config{}.pump_ex_d == 7, "schema drift: pump.exercise_d");
 static_assert(Config{}.wx_en == true, "schema drift: weather.enabled");

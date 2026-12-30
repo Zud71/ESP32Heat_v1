@@ -140,7 +140,7 @@ static const uint32_t MAINT_TIMEOUT_MS = 1800000UL;
 
 void Controller::begin(const Config& c, uint32_t now_ms) {
   pi_.kp = c.pi_kp; pi_.ti = c.pi_ti; pi_.db = c.pi_db;
-  pi_.out_min = 0; pi_.out_max = c.pi_trim;   // тримм только вверх от погодного пола
+  pi_.out_min = 0; pi_.out_max = c.pi_trim;
   pi_.reset(0);
   guard_ = RelayGuard{};
   fsm_ = Fsm{};
@@ -150,6 +150,7 @@ void Controller::begin(const Config& c, uint32_t now_ms) {
   cross_since_ = flow_since_ = noflame_since_ = 0;
   rate_ms_ = pi_last_ = 0; acc_ms_ = now_ms;
   last_ex_ = now_ms;
+  below_since_ = 0; exercise_until_ = 0;
   rate_prev_ = 0; ne_ref_ = 0; ne_armed_ = false; pump_prev_ = false;
   last_target_ = c.cool_sp;
   cfg_dirty_ = false;
@@ -206,7 +207,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   fr_.set_live(F_ROOM_ALL_LOST, c.source == Source::ROOM && !in.room_valid);
   fr_.set_live(F_DIAG_ABSENT, c.diag_required && !in.diag_available);
   fr_.set_live(F_CONTACT_DEGRADED, in.diag_available && in.diag_degraded);
-  // Отказ датчика котла — live: уходит сам при возврате, нагрев возобновляется.
   fr_.set_live(F_SENSOR_BOILER, in.boiler_failed);
 
   if (guard_.on && in.diag_available && !in.diag_flame) {
@@ -290,6 +290,23 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (target < COOL_OFF_THRESHOLD) demand = false;
   if (c.source == Source::ROOM && !in.room_valid && c.room_fallback == RoomFallback::STOP) demand = false;
 
+  // --- насос: правило по температуре и таймеру выбега ---
+  // Невалидный датчик трактуем как «ниже минимума»: таймер идёт, насос гаснет.
+  bool temp_ok = in.boiler_valid && in.t_boiler >= c.cool_min;
+  if (!temp_ok) { if (!below_since_) below_since_ = now; }
+  else below_since_ = 0;
+  bool runon = !temp_ok && below_since_ &&
+               (now - below_since_) < (c.pump_lag * 1000UL);
+
+  if (!guard_.on && !exercise_until_ && (now - last_ex_ > c.pump_ex_d * 86400000UL)) {
+    exercise_until_ = now + c.pump_ex_s * 1000UL;
+    last_ex_ = now;
+  }
+  bool exercising = exercise_until_ && (int32_t)(now - exercise_until_) < 0;
+  if (!exercising) exercise_until_ = 0;
+
+  bool pump_base = in.mains && (temp_ok || runon || exercising);
+
   PermitIn pin;
   pin.latched_fault = inhibit;
   pin.mains_present = in.mains;
@@ -298,8 +315,10 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   pin.crosscheck_fault = (fact & F_CROSSCHECK) != 0;
   pin.flow_fault = (fact & F_NO_FLOW) != 0;
   pin.relay_welded = (fact & F_RELAY_WELDED) != 0;
-  pin.pump_running = fsm_.pump_on();
-  pin.pump_required = true;
+  pin.pump_running = pump_base;
+  // Насос включается одновременно с газом, а не до него: обратная связь по насосу
+  // отсутствует, требовать его работы до розжига означало бы клинч.
+  pin.pump_required = false;
   pin.mode_allows_heat = (mode_ == Mode::AUTO || mode_ == Mode::MANUAL) || frost;
   pin.demand = demand;
   pin.heartbeat_alive = in.heartbeat_alive;
@@ -317,20 +336,20 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   fi.demand = demand; fi.frost = frost;
   fi.mode_off_summer = (mode_ == Mode::OFF || mode_ == Mode::SUMMER) && !frost;
   fi.safety_ok = (fsm_sm == 0);
-  fi.exercise_req = !demand && (now - last_ex_ > c.pump_ex_d * 86400000UL) &&
-                    (target >= COOL_OFF_THRESHOLD);
-  if (fi.exercise_req) last_ex_ = now;
-  fsm_.step(fi, c, now);
-
-  bool pump_cmd = fsm_.pump_on();
-  if (pump_cmd && !pump_on_ms_) pump_on_ms_ = now;
-  if (!pump_cmd) pump_on_ms_ = 0;
-  if (pump_cmd && !pump_prev_) pump_cyc_++;
-  pump_prev_ = pump_cmd;
+  fi.exercise_req = false;   // упражнение насоса считается отдельно
+  // FSM не должен задерживать газ выбегом насоса — насосом управляем правилом.
+  Config fc = c; fc.pump_lead = 0; fc.pump_lag = 0;
+  fsm_.step(fi, fc, now);
 
   bool gas_want = fsm_.gas_on() && permit;
   if (gas_want && !guard_.on) { guard_.set(true, now); gas_on_ms_ = now; gas_cyc_++; }
   else if (!gas_want && guard_.on) { guard_.set(false, now); gas_on_ms_ = 0; }
+
+  bool pump_cmd = in.mains && (temp_ok || runon || exercising || guard_.on);
+  if (pump_cmd && !pump_on_ms_) pump_on_ms_ = now;
+  if (!pump_cmd) pump_on_ms_ = 0;
+  if (pump_cmd && !pump_prev_) pump_cyc_++;
+  pump_prev_ = pump_cmd;
 
   if (acc_ms_ && now > acc_ms_) {
     uint32_t d = now - acc_ms_;
@@ -350,4 +369,5 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   o.cfg_dirty = cfg_dirty_; cfg_dirty_ = false;
   return o;
 }
+
 }
