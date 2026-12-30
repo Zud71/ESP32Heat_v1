@@ -14,6 +14,7 @@ struct StateSnapshot {
   uint32_t permit_mask=0, faults=0;
   uint32_t gas_cycles=0, pump_cycles=0;
   float gas_hours=0, pump_hours=0;
+  uint64_t gas_ms=0, pump_ms=0;
   uint32_t maint_left_s=0;
   heat::Mode mode = heat::Mode::AUTO;
   float room_setpoint=22, cool_setpoint=55;

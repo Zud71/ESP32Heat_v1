@@ -72,9 +72,8 @@ void cfg_reconfigure() {
 
 void cfg_load() {
   s_cfg_ver_bad = false;
+  bool was_reset = false;
 
-  // Чистая NVS: namespace'ы не существуют, чтение в read-only их не создаёт.
-  // Записываем дефолты один раз — дальше чтения находят ключи.
   {
     Preferences p;
     p.begin("sys", false);
@@ -92,11 +91,15 @@ void cfg_load() {
     g_cfg = heat::Config{};
     Serial.printf("[CFG] invalid (ver=%lu) -> defaults\n", (unsigned long)s_cfg_ver);
     cfg_save();
+    was_reset = true;
   }
   { Preferences p; p.begin("room", false); if (p.isKey("fb")) p.remove("fb"); p.end(); }
 
   s_ctrl.begin(g_cfg, millis());
   cfg_reconfigure();
+  // После begin(): он обнуляет FaultReg. Бит live, нагрев не блокирует —
+  // дефолты безопасны. Живёт до перезагрузки с валидным конфигом.
+  s_ctrl.set_live(heat::F_CONFIG, was_reset);
 }
 
 void cfg_save() { cfg_rw(true); }
@@ -110,14 +113,45 @@ void cfg_factory_reset() {
   cfg_save();
   s_ctrl.begin(g_cfg, millis());
   cfg_reconfigure();
+  s_ctrl.set_live(heat::F_CONFIG, false);
+  res_load();
   s_override = heat::Override{};
   Serial.println("[CFG] factory reset");
 }
 
 bool cfg_take_dirty() { bool d = s_cfg_dirty; s_cfg_dirty = false; return d; }
 
-void res_load() {}
-void res_save() {}
+void res_load() {
+  heat::ResourceCounters r;
+  Preferences p; p.begin("res", true);
+  r.gas_cyc  = p.getUInt("gc", 0);
+  r.pump_cyc = p.getUInt("pc", 0);
+  r.gas_ms   = p.getULong64("gm", 0);
+  r.pump_ms  = p.getULong64("pm", 0);
+  p.end();
+  s_ctrl.resource_restore(r);
+  Serial.printf("[RES] газ %lu пусков / %.1f ч, насос %lu / %.1f ч\n",
+                (unsigned long)r.gas_cyc, (double)(r.gas_ms / 3600000.0),
+                (unsigned long)r.pump_cyc, (double)(r.pump_ms / 3600000.0));
+}
+
+void res_save() {
+  // Читаем из атомарного снапшота: 64-битные поля контроллера иначе можно порвать.
+  StateSnapshot s = state_get();
+  static uint32_t last_gc = 0xFFFFFFFFUL, last_pc = 0xFFFFFFFFUL;
+  static uint64_t last_gm = 0, last_pm = 0;
+  if (s.gas_cycles == last_gc && s.pump_cycles == last_pc &&
+      s.gas_ms == last_gm && s.pump_ms == last_pm) return;   // нечего писать
+  last_gc = s.gas_cycles; last_pc = s.pump_cycles;
+  last_gm = s.gas_ms;     last_pm = s.pump_ms;
+
+  Preferences p; p.begin("res", false);
+  p.putUInt("gc", s.gas_cycles);
+  p.putUInt("pc", s.pump_cycles);
+  p.putULong64("gm", s.gas_ms);
+  p.putULong64("pm", s.pump_ms);
+  p.end();
+}
 
 StateSnapshot state_get() { StateSnapshot s; portENTER_CRITICAL(&st_mux); s=st; portEXIT_CRITICAL(&st_mux); return s; }
 static void publish(const StateSnapshot& s) { portENTER_CRITICAL(&st_mux); st=s; portEXIT_CRITICAL(&st_mux); }
@@ -248,6 +282,7 @@ void control_task(void*) {
       s.gas_cycles = o.gas_cycles; s.pump_cycles = o.pump_cycles;
       s.gas_hours = (float)(o.gas_ms / 3600000.0);
       s.pump_hours = (float)(o.pump_ms / 3600000.0);
+      s.gas_ms = o.gas_ms; s.pump_ms = o.pump_ms;
       s.maint_left_s = o.maint_left_s;
       s.mode = eff.mode;
       s.room_setpoint = eff.room_sp;

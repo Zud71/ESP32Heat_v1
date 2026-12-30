@@ -150,12 +150,18 @@ struct ControlOut {
   bool cfg_dirty = false;
 };
 
+struct ResourceCounters {
+  uint32_t gas_cyc = 0, pump_cyc = 0;
+  uint64_t gas_ms = 0, pump_ms = 0;
+};
+
 class Controller {
 public:
   void begin(const Config& c, uint32_t now_ms);
   ControlOut step(const Config& c, const ControlIn& in);
   uint32_t ack(const Config& c, const ControlIn& in);
   void latch(uint32_t bits) { fr_.latch(bits); }
+  void set_live(uint32_t bits, bool on) { fr_.set_live(bits, on); }
   void external_gas_off(uint32_t now_ms);
   void monitor_gas_off(uint32_t now_ms);
   void force_off(uint32_t now_ms);
@@ -163,6 +169,13 @@ public:
   uint32_t faults() const { return fr_.active(); }
   bool gas_on() const { return guard_.on; }
   void set_mode(Mode m) { mode_ = m; cfg_mode_seen_ = m; }
+
+  // Наработка реле: переживает перезагрузку через NVS.
+  ResourceCounters resource() const { return {gas_cyc_, pump_cyc_, gas_ms_, pump_ms_}; }
+  void resource_restore(const ResourceCounters& r) {
+    gas_cyc_ = r.gas_cyc; pump_cyc_ = r.pump_cyc;
+    gas_ms_ = r.gas_ms;   pump_ms_ = r.pump_ms;
+  }
 
 private:
   PiController pi_;
