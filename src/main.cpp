@@ -7,6 +7,7 @@
 #include "net_mgr.h"
 #include "http_server.h"
 #include "ota_mgr.h"
+#include "../lib/control_core/core_cfg_map.h"
 
 static TaskHandle_t s_net_handle = nullptr;
 
@@ -101,10 +102,13 @@ static void console_exec(char* line) {
   if (strcmp(cmd, "help") == 0) {
     Serial.println("команды:");
     Serial.println("  info               — состояние");
+    Serial.println("  cfg                — эффективный конфиг (то, что реально в NVS)");
     Serial.println("  faults             — биты активных аварий");
     Serial.println("  maint              — вход/выход MAINTENANCE");
     Serial.println("  ack                — квитировать аварии и заглушить зуммер");
     Serial.println("  ow rescan          — перечислить датчики 1-Wire");
+    Serial.println("  wifi status        — состояние сети");
+    Serial.println("  wifi <ssid> <pass> — задать сеть (SSID без пробелов)");
     Serial.println("  relay pump [ms]    — тест насоса, максимум 30000");
     Serial.println("  relay gas  [ms]    — тест газ+насос, максимум 5000");
     Serial.println("  relay off          — снять тест немедленно");
@@ -118,6 +122,19 @@ static void console_exec(char* line) {
                   s.gas, s.pump, s.test_active, (unsigned long)s.maint_left_s);
     if (rt.target != RelayTarget::NONE)
       Serial.printf("test target=%u left=%ld ms\n", (unsigned)rt.target, (long)(rt.until_ms - millis()));
+  } else if (strcmp(cmd, "cfg") == 0) {
+    Serial.println("--- эффективный конфиг ---");
+#define PR_F(j,ns,k,f,d) Serial.printf("%-28s %.3f\n", j, (double)g_cfg.f);
+#define PR_U(j,ns,k,f,d) Serial.printf("%-28s %lu\n", j, (unsigned long)g_cfg.f);
+#define PR_C(j,ns,k,f,d) Serial.printf("%-28s %u\n", j, (unsigned)g_cfg.f);
+#define PR_B(j,ns,k,f,d) Serial.printf("%-28s %s\n", j, g_cfg.f ? "true" : "false");
+#define PR_E(j,ns,k,f,d) Serial.printf("%-28s %u\n", j, (unsigned)g_cfg.f);
+    HEAT_CFG_F(PR_F) HEAT_CFG_U(PR_U) HEAT_CFG_C(PR_C) HEAT_CFG_B(PR_B) HEAT_CFG_E(PR_E)
+#undef PR_F
+#undef PR_U
+#undef PR_C
+#undef PR_B
+#undef PR_E
   } else if (strcmp(cmd, "faults") == 0) {
     uint32_t f = state_get().faults;
     if (!f) Serial.println("аварий нет");
@@ -134,6 +151,28 @@ static void console_exec(char* line) {
     char* sub = strtok(nullptr, " \t");
     if (sub && strcmp(sub, "rescan") == 0) { sensors_request_rescan(); Serial.println("OK rescan"); }
     else Serial.println("ow rescan");
+  } else if (strcmp(cmd, "wifi") == 0) {
+    char* a1 = strtok(nullptr, " \t");
+    if (!a1) { Serial.println("wifi status | wifi <ssid> <pass>"); return; }
+    if (strcmp(a1, "status") == 0) {
+      auto n = net_status();
+      auto c = net_get_cfg();
+      Serial.printf("ssid=%s sta=%d ip=%s rssi=%d lost=%lus recon=%u\n",
+                    c.ssid, n.sta_connected, n.ip, n.rssi,
+                    (unsigned long)n.sta_lost_s, n.reconnects);
+      Serial.printf("ap=%d setup=%d ssid=%s ip=%s clients=%u\n",
+                    n.ap_active, n.ap_setup_mode, n.ap_ssid, n.ap_ip, n.ap_clients);
+      return;
+    }
+    char* a2 = strtok(nullptr, " \t");
+    if (!a2) { Serial.println("нужен пароль: wifi <ssid> <pass>"); return; }
+    NetCfg c = net_get_cfg();
+    strncpy(c.ssid, a1, sizeof(c.ssid) - 1); c.ssid[sizeof(c.ssid) - 1] = 0;
+    strncpy(c.pass, a2, sizeof(c.pass) - 1); c.pass[sizeof(c.pass) - 1] = 0;
+    hal_flash_lock();
+    net_save_cfg(c);
+    hal_flash_unlock();
+    Serial.printf("OK ssid=%s, подключаюсь\n", c.ssid);
   } else if (strcmp(cmd, "relay") == 0) {
     char* what = strtok(nullptr, " \t");
     if (!what) { Serial.println("relay pump|gas|off [ms]"); return; }

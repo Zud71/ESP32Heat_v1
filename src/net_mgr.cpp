@@ -7,7 +7,7 @@
 #include <string.h>
 #include <stdio.h>
 
-static const char* FW_VER = "0.1.0-p1b";
+static const char* FW_VER = "0.4.0";
 const char* net_fw_version() { return FW_VER; }
 
 static NetCfg s_cfg;
@@ -270,7 +270,8 @@ void net_task(void*) {
         s_lost_since = 0;
         mdns_start();
         Serial.printf("[NET] STA connected, IP %s\n", s_st.ip);
-        if (s_st.ap_active && !s_st.ap_setup_mode) ap_stop();
+        // Закрываем AP и в режиме настройки тоже: сеть задана, точка больше не нужна.
+        if (s_st.ap_active) ap_stop();
       }
       portENTER_CRITICAL(&n_mux);
       s_st.rssi = (int8_t)WiFi.RSSI();
