@@ -153,6 +153,8 @@ void Controller::begin(const Config& c, uint32_t now_ms) {
   rate_prev_ = 0; ne_ref_ = 0; ne_armed_ = false; pump_prev_ = false;
   last_target_ = c.cool_sp;
   cfg_dirty_ = false;
+  last_room_sp_ = NAN;
+  sp_change_ms_ = 0;
 }
 
 void Controller::monitor_gas_off(uint32_t now_ms) {
@@ -253,9 +255,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
     }
   } else maint_since_ = 0;
 
-  // Антизамерзание с гистерезисом. Память — состояние FROST автомата:
-  // вход по frost_on, выход по frost_on + frost_hyst. Без памяти признак
-  // дребезжал у порога и щёлкал газом.
   bool frost = false;
   if (c.frost_en) {
     bool was = (fsm_.st == FsmState::FROST);
@@ -266,7 +265,7 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
       frost = was ? (in.t_supply < 10.0f + c.frost_hyst)
                   : (in.t_supply < 10.0f);
     } else {
-      frost = was;   // данных нет — держим прежнее решение, это консервативно
+      frost = was;
     }
   }
 
@@ -274,8 +273,19 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   float target = last_target_;
 
   if (c.source == Source::ROOM && in.room_valid) {
-    if (now - pi_last_ >= c.pi_sample * 1000) {
+    const uint32_t SP_DEBOUNCE_MS = 15000;
+    // Дебаунс смены уставки: пользователь может крутить ползунок туда-сюда.
+    // Пересчёт ПИ — только через паузу после последнего изменения,
+    // чтобы не дёргать котёл на каждое движение.
+    if (last_room_sp_ != last_room_sp_ || fabsf(c.room_sp - last_room_sp_) > 0.01f) {
+      last_room_sp_ = c.room_sp;
+      sp_change_ms_ = now;
+    }
+    bool debounce_due = sp_change_ms_ && (now - sp_change_ms_ >= SP_DEBOUNCE_MS);
+    bool periodic_due = (now - pi_last_ >= c.pi_sample * 1000);
+    if (debounce_due || periodic_due) {
       pi_last_ = now;
+      sp_change_ms_ = 0;
       pi_.step(c.room_sp, in.t_room, now, inhibit);
     }
     target = ff + pi_.out;
@@ -304,7 +314,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (target < COOL_OFF_THRESHOLD) demand = false;
   if (c.source == Source::ROOM && !in.room_valid && c.room_fallback == RoomFallback::STOP) demand = false;
 
-  // --- насос: правило по температуре и таймеру выбега ---
   bool temp_ok = in.boiler_valid && in.t_boiler >= c.cool_min;
   if (!temp_ok) { if (!below_since_) below_since_ = now; }
   else below_since_ = 0;
@@ -379,5 +388,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   o.cfg_dirty = cfg_dirty_; cfg_dirty_ = false;
   return o;
 }
+
 
 }

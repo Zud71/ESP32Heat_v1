@@ -23,6 +23,8 @@ static PubSubClient s_mq(s_wifi);
 static uint32_t s_last_attempt = 0;
 static uint32_t s_backoff = 5000;
 static uint32_t s_last_pub = 0;
+static uint8_t s_disc_idx = 0;
+static uint32_t s_last_disc = 0;
 static uint32_t s_last_rx = 0;
 static bool s_disc_pending = false;
 
@@ -31,6 +33,7 @@ static bool s_have_cmd = false;
 static uint8_t s_pending_source = 0xFF;
 static bool s_ack_req = false;
 static portMUX_TYPE c_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_force_pub_ms = 0;
 
 static void set_err(const char* e) {
   portENTER_CRITICAL(&m_mux);
@@ -38,6 +41,8 @@ static void set_err(const char* e) {
   s_st.last_error[sizeof(s_st.last_error) - 1] = 0;
   portEXIT_CRITICAL(&m_mux);
 }
+
+void mqtt_request_publish() { s_force_pub_ms = millis(); }
 
 void mqtt_load_cfg() {
   MqttCfg d;
@@ -363,6 +368,85 @@ void mqtt_init() {
     s_mq.setServer(s_cfg.host, s_cfg.port);
 }
 
+struct DiscEnt { const char* comp; const char* oid; const char* name; const char* body; };
+
+// %s в body — префикс (может повторяться, лишних аргументов не бывает).
+static const DiscEnt DISC[] = {
+ {"number","room_sp","Уставка комнаты",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.room_sp}}\","
+   "\"command_topic\":\"%s/cmd/room_sp\",\"min\":10,\"max\":30,\"step\":0.5,"
+   "\"unit_of_measurement\":\"°C\",\"device_class\":\"temperature\",\"mode\":\"slider\","
+   "\"optimistic\":true"},
+ {"number","cool_sp","Уставка теплоносителя",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.cool_sp}}\","
+   "\"command_topic\":\"%s/cmd/cool_sp\",\"min\":33,\"max\":80,\"step\":1,"
+   "\"unit_of_measurement\":\"°C\",\"device_class\":\"temperature\",\"mode\":\"slider\","
+   "\"optimistic\":true"},
+ {"select","mode","Режим",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.mode}}\","
+   "\"command_topic\":\"%s/cmd/mode\",\"options\":[\"AUTO\",\"MANUAL\",\"OFF\",\"SUMMER\"]"},
+ {"select","source","Источник управления",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.source}}\","
+   "\"command_topic\":\"%s/cmd/source\",\"options\":[\"ROOM\",\"COOLANT\"]"},
+ {"button","ack","Квитировать аварии",
+   "\"command_topic\":\"%s/cmd/ack\",\"payload_press\":\"1\",\"entity_category\":\"config\""},
+ {"sensor","boiler","Котёл",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.tb}}\","
+   "\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\",\"state_class\":\"measurement\""},
+ {"sensor","supply","Подача",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.ts}}\","
+   "\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\",\"state_class\":\"measurement\""},
+ {"sensor","return","Обратка",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.tr}}\","
+   "\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\",\"state_class\":\"measurement\""},
+ {"sensor","room","Комната",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.room}}\","
+   "\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\",\"state_class\":\"measurement\""},
+ {"sensor","out","Улица",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.out}}\","
+   "\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\",\"state_class\":\"measurement\""},
+ {"sensor","target","Цель теплоносителя",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.target}}\","
+   "\"device_class\":\"temperature\",\"unit_of_measurement\":\"°C\""},
+ {"sensor","emf","ЭДС реле",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.emf}}\","
+   "\"unit_of_measurement\":\"мВ\",\"entity_category\":\"diagnostic\",\"state_class\":\"measurement\""},
+ {"sensor","rssi","RSSI",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.rssi}}\","
+   "\"device_class\":\"signal_strength\",\"unit_of_measurement\":\"dBm\",\"entity_category\":\"diagnostic\""},
+ {"sensor","heap","Свободная память",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.heap}}\","
+   "\"unit_of_measurement\":\"B\",\"entity_category\":\"diagnostic\""},
+ {"sensor","uptime","Аптайм",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.uptime}}\","
+   "\"device_class\":\"duration\",\"unit_of_measurement\":\"s\",\"entity_category\":\"diagnostic\""},
+ {"binary_sensor","flame","Пламя",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.flame}}\","
+   "\"device_class\":\"heat\",\"payload_on\":\"1\",\"payload_off\":\"0\""},
+ {"binary_sensor","problem","Авария",
+   "\"state_topic\":\"%s/state\",\"value_template\":\"{{value_json.problem}}\","
+   "\"device_class\":\"problem\",\"payload_on\":\"1\",\"payload_off\":\"0\""},
+};
+static const uint8_t DISC_N = sizeof(DISC) / sizeof(DISC[0]);
+
+static void publish_disc_one(uint8_t i) {
+  if (i >= DISC_N) return;
+  char node[24];
+  snprintf(node, sizeof(node), "esp32heat-%04X", (uint16_t)(ESP.getEfuseMac() & 0xFFFF));
+  char topic[110];
+  snprintf(topic, sizeof(topic), "homeassistant/%s/%s/%s/config", DISC[i].comp, node, DISC[i].oid);
+  char body[512];
+  snprintf(body, sizeof(body), DISC[i].body, s_cfg.prefix, s_cfg.prefix, s_cfg.prefix, s_cfg.prefix);
+  char payload[900];
+  snprintf(payload, sizeof(payload),
+    "{\"name\":\"%s\",\"unique_id\":\"%s_%s\",\"availability_topic\":\"%s/status\","
+    "\"payload_available\":\"online\",\"payload_not_available\":\"offline\","
+    "\"device\":{\"identifiers\":[\"%s\"],\"name\":\"ESP32Heat\",\"model\":\"ESP32-S3 DevKit\","
+    "\"manufacturer\":\"ESP32Heat\",\"sw_version\":\"%s\"},%s}",
+    DISC[i].name, node, DISC[i].oid, s_cfg.prefix, node, net_fw_version(), body);
+  if (!s_mq.publish(topic, payload, true)) set_err("discovery publish failed");
+}
+
 void mqtt_task(void*) {
   esp_task_wdt_add(nullptr);
   for (;;) {
@@ -401,6 +485,25 @@ void mqtt_task(void*) {
       if (now - s_last_pub >= s_cfg.interval_s * 1000UL) {
         s_last_pub = now;
         publish_state();
+      }
+      // Быстрая публикация после команды из Ха: стейт контроллера
+      // обновляется ~раз в секунду, поэтому публикуем с задержкой.
+      if (s_force_pub_ms && (now - s_force_pub_ms) >= 1200) {
+        publish_state();
+        s_last_pub = now;
+        s_force_pub_ms = 0;
+      }
+      if (s_disc_pending && s_cfg.discovery) {
+        if (now - s_last_disc >= 60) {
+          s_last_disc = now;
+          publish_disc_one(s_disc_idx);
+          s_disc_idx++;
+          if (s_disc_idx >= DISC_N) {
+            s_disc_idx = 0;
+            s_disc_pending = false;
+            Serial.println("[MQTT] discovery: сущности опубликованы");
+          }
+        }
       }
     }
 

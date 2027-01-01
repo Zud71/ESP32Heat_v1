@@ -37,3 +37,4 @@ bool mqtt_take_cmd(heat::ControlCommand& out);
 bool mqtt_take_source(uint8_t& out);
 bool mqtt_take_ack();
 void mqtt_request_discovery();
+void mqtt_request_publish();

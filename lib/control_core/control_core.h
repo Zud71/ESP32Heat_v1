@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <math.h>
 
 namespace heat {
 
@@ -21,8 +22,6 @@ struct Config {
   float pi_trim = 15.0f;
   float cool_sp = 55, cool_hyst = 1, cool_min = 33, cool_max = 80;
   float cool_alarm = 87, cool_alarm_clr = 75;
-  // pump_lead не используется: насос включается одновременно с газом.
-  // pump_lag — выбег после ухода температуры ниже cool.min.
   uint32_t pump_lead = 0, pump_lag = 420, pump_ex_s = 30, pump_ex_d = 7;
   bool wx_en = true; float wx_base = 33, wx_k = 1.0f, wx_ref = 0;
   bool frost_en = true; float frost_on = 5, frost_hyst = 2, frost_target = 45;
@@ -171,6 +170,10 @@ public:
     gas_ms_ = r.gas_ms;   pump_ms_ = r.pump_ms;
   }
 
+  // Интеграл ПИ: сохранение/восстановление между перезагрузками.
+  float pi_integ() const { return pi_.integ; }
+  void pi_restore(float integ) { pi_.integ = integ; }
+
 private:
   PiController pi_;
   RelayGuard guard_;
@@ -181,7 +184,9 @@ private:
   uint32_t cross_since_ = 0, flow_since_ = 0, noflame_since_ = 0;
   uint32_t rate_ms_ = 0, pi_last_ = 0, acc_ms_ = 0;
   uint32_t below_since_ = 0, exercise_until_ = 0;
+  uint32_t sp_change_ms_ = 0;       // момент последнего изменения уставки комнаты
   float rate_prev_ = 0, ne_ref_ = 0, last_target_ = 55;
+  float last_room_sp_ = NAN;        // для дебаунса смены уставки
   bool ne_armed_ = false, pump_prev_ = false;
   uint32_t gas_cyc_ = 0, pump_cyc_ = 0;
   uint64_t gas_ms_ = 0, pump_ms_ = 0;

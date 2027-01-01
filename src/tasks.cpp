@@ -166,26 +166,38 @@ void res_load() {
   r.pump_ms  = p.getULong64("pm", 0);
   p.end();
   s_ctrl.resource_restore(r);
+  {
+    Preferences p2; p2.begin("res", true);
+    if (p2.isKey("pi_integ")) s_ctrl.pi_restore(p2.getFloat("pi_integ", 0.0f));
+    p2.end();
+  }
   Serial.printf("[RES] газ %lu пусков / %.1f ч, насос %lu / %.1f ч\n",
                 (unsigned long)r.gas_cyc, (double)(r.gas_ms / 3600000.0),
                 (unsigned long)r.pump_cyc, (double)(r.pump_ms / 3600000.0));
 }
 
 void res_save() {
-  // Читаем из атомарного снапшота: 64-битные поля контроллера иначе можно порвать.
   StateSnapshot s = state_get();
   static uint32_t last_gc = 0xFFFFFFFFUL, last_pc = 0xFFFFFFFFUL;
   static uint64_t last_gm = 0, last_pm = 0;
-  if (s.gas_cycles == last_gc && s.pump_cycles == last_pc &&
-      s.gas_ms == last_gm && s.pump_ms == last_pm) return;   // нечего писать
+  static float last_pi = NAN;
+  float pi_integ = s_ctrl.pi_integ();
+
+  bool changed = (s.gas_cycles != last_gc || s.pump_cycles != last_pc ||
+                  s.gas_ms != last_gm || s.pump_ms != last_pm ||
+                  pi_integ != last_pi);
+  if (!changed) return;
+
   last_gc = s.gas_cycles; last_pc = s.pump_cycles;
   last_gm = s.gas_ms;     last_pm = s.pump_ms;
+  last_pi = pi_integ;
 
   Preferences p; p.begin("res", false);
   p.putUInt("gc", s.gas_cycles);
   p.putUInt("pc", s.pump_cycles);
   p.putULong64("gm", s.gas_ms);
   p.putULong64("pm", s.pump_ms);
+  p.putFloat("pi_integ", pi_integ);
   p.end();
 }
 
@@ -277,6 +289,14 @@ void control_task(void*) {
         if (cmd.type != heat::CmdType::NONE) {
           if (cmd.type == heat::CmdType::STOP) s_ctrl.force_off(now);
           s_override = heat::apply_command(s_override, cmd, now);
+          // Постоянные уставки (без таймаута) сохраняем в конфиг,
+          // чтобы они пережили перезагрузку.
+          if (cmd.type == heat::CmdType::SET && cmd.ttl_ms == 0) {
+            bool dirty = false;
+            if (cmd.ov.has_room_sp) { g_cfg.room_sp = cmd.ov.room_sp; dirty = true; }
+            if (cmd.ov.has_cool_sp) { g_cfg.cool_sp = cmd.ov.cool_sp; dirty = true; }
+            if (dirty) cfg_request_save();
+          }
         }
       }
       if (s_override.expired(now)) s_override = heat::Override{};
@@ -291,7 +311,6 @@ void control_task(void*) {
 
       if (o.cfg_dirty) { g_cfg.mode = o.mode; s_cfg_dirty = true; }
 
-      // Ручной тест перекрывает выходы. safety_task НЕ отключается и остаётся выше.
       RelayTestState rt = relay_test_state();
       bool testing = (rt.target != RelayTarget::NONE);
       if (testing && (eff.mode != heat::Mode::MAINT || (int32_t)(now - rt.until_ms) >= 0)) {
@@ -316,9 +335,9 @@ void control_task(void*) {
       s.gas = gas_out; s.pump = pump_out; s.mains = in.mains;
       s.permit = (o.permit == 0); s.permit_mask = o.permit; s.faults = o.faults;
       s.gas_cycles = o.gas_cycles; s.pump_cycles = o.pump_cycles;
+      s.gas_ms = o.gas_ms; s.pump_ms = o.pump_ms;
       s.gas_hours = (float)(o.gas_ms / 3600000.0);
       s.pump_hours = (float)(o.pump_ms / 3600000.0);
-      s.gas_ms = o.gas_ms; s.pump_ms = o.pump_ms;
       s.maint_left_s = o.maint_left_s;
       s.mode = eff.mode;
       s.room_setpoint = eff.room_sp;

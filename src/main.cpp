@@ -314,7 +314,7 @@ static void console_exec(char* line) {
   } else if (strcmp(cmd, "mqtt") == 0) {
     char* sub = strtok(nullptr, " \t");
     if (!sub || !strcmp(sub, "status")) { mqtt_dump(); return; }
-    if (!strcmp(sub, "discovery")) { mqtt_request_discovery(); Serial.println("OK (этап 3)"); return; }
+    if (!strcmp(sub, "discovery")) { mqtt_request_discovery(); Serial.println("OK, публикация в очереди"); return; }
     if (!strcmp(sub, "on") || !strcmp(sub, "off")) {
       MqttCfg c = mqtt_get_cfg();
       c.enabled = !strcmp(sub, "on");
@@ -405,13 +405,12 @@ void loop() {
 
   {
     heat::ControlCommand cmd;
-    if (mqtt_take_cmd(cmd)) control_enqueue(cmd);
+    bool got = false;
+    if (mqtt_take_cmd(cmd)) { control_enqueue(cmd); got = true; }
     uint8_t src;
-    if (mqtt_take_source(src)) {
-      g_cfg.source = (heat::Source)src;
-      cfg_request_save();
-    }
+    if (mqtt_take_source(src)) { g_cfg.source = (heat::Source)src; cfg_request_save(); got = true; }
     if (mqtt_take_ack()) { faults_ack(); alarm_ack(); }
+    if (got) mqtt_request_publish();
   }
 
   BtnEvent e = hal_button_poll();
@@ -452,7 +451,7 @@ void loop() {
     auto o = ota_status();
     char b1[12], b2[12], b3[12], b4[12], b5[12], b6[12];
     Serial.print("\r\x1b[K");
-    Serial.printf("fsm=%u mode=%u Tb=%s Ts=%s Tr=%s room=%s out=%s tgt=%.1f emf=%s "
+    Serial.printf("fsm=%u mode=%u Tb=%s Ts=%s Tr=%s room=%s out=%s tgt=%.1f rsp=%.1f trm=%.2f emf=%s "
                   "gas=%d pump=%d test=%d faults=0x%08lX cyc=%lu/%lu sd=%d rec=%lu | "
                   "sta=%d ip=%s ap=%d heap=%lu | ota ph=%u pend=%d att=%lu/%lu keys=%u\n",
       (unsigned)s.fsm, (unsigned)s.mode,
@@ -462,6 +461,8 @@ void loop() {
       tfmt(s.t_room,   b4, sizeof(b4)),
       tfmt(s.t_out,    b5, sizeof(b5)),
       s.cool_target,
+      (double)s.room_setpoint,
+      (double)s.pi_trim,
       tfmt(s.emf_mv, b6, sizeof(b6), 0),
       s.gas, s.pump, s.test_active, (unsigned long)s.faults,
       (unsigned long)s.gas_cycles, (unsigned long)s.pump_cycles,
@@ -476,3 +477,5 @@ void loop() {
   }
   vTaskDelay(pdMS_TO_TICKS(50));
 }
+
+
