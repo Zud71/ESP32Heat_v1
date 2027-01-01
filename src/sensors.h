@@ -9,9 +9,9 @@ struct SensorsCfg {
   uint32_t retry = 3;
   uint32_t fail_tries = 3;
   uint32_t stuck_ms = 1800000;
-  float room_outlier = 3.0f;      // отбраковка отклонения от медианы, K
-  uint32_t stale_ha_ms = 900000;  // устаревание значения из HA
-  uint32_t stale_out_ms = 3600000;
+  float room_outlier = 3.0f;
+  uint32_t stale_ha_ms  = 21600000UL;   // 6 ч: батарейные датчики молчат часами
+  uint32_t stale_out_ms = 21600000UL;
 };
 
 struct SensorSnapshot {

@@ -153,10 +153,32 @@ static void on_msg(char* topic, uint8_t* payload, unsigned int len) {
   memcpy(buf, payload, n);
   buf[n] = 0;
 
-  // HA перезапустился — переобъявляем сущности.
   if (!strcmp(topic, "homeassistant/status")) {
     if (!strcmp(buf, "online")) s_disc_pending = true;
     return;
+  }
+
+  // Состояние моста: если лёг — все источники из HA недостоверны.
+  if (!strcmp(topic, "zigbee2mqtt/bridge/state")) {
+    bool on = !strcmp(buf, "online");
+    sensor_map_ha_bridge(on);
+    Serial.printf("[MQTT] мост zigbee2mqtt %s\n", buf);
+    return;
+  }
+
+  // Availability конкретного датчика.
+  {
+    const char* suf = "/availability";
+    size_t tl = strlen(topic), sl = strlen(suf);
+    if (tl > sl && !strcmp(topic + tl - sl, suf)) {
+      char base[128];
+      size_t bl = tl - sl;
+      if (bl < sizeof(base)) {
+        memcpy(base, topic, bl); base[bl] = 0;
+        sensor_map_ha_alive(base, !strcmp(buf, "online"));
+      }
+      return;
+    }
   }
 
   if (topic_is(topic, "cmd/ack")) {
@@ -184,7 +206,7 @@ static void on_msg(char* topic, uint8_t* payload, unsigned int len) {
     else if (!strcmp(buf, "MANUAL")) m = heat::Mode::MANUAL;
     else if (!strcmp(buf, "OFF"))    m = heat::Mode::OFF;
     else if (!strcmp(buf, "SUMMER")) m = heat::Mode::SUMMER;
-    else { set_err("bad mode"); return; }   // MAINT только локально
+    else { set_err("bad mode"); return; }
     enqueue_set(0, false, 0, false, m, true);
     Serial.printf("[MQTT] режим %s\n", buf);
     return;
@@ -199,11 +221,15 @@ static void on_msg(char* topic, uint8_t* payload, unsigned int len) {
     return;
   }
 
-  // Значение датчика: JSON Zigbee2MQTT, поле temperature.
+  // Значение датчика: JSON Zigbee2MQTT.
   JsonDocument doc;
   if (deserializeJson(doc, buf)) { set_err("bad json"); return; }
   float t = doc["temperature"] | NAN;
-  if (t != t) { set_err("no temperature field"); return; }
+  if (t != t) {
+    // Обновление влажности/батареи без температуры — датчик жив, значение держим.
+    sensor_map_ha_touch(topic);
+    return;
+  }
   sensor_map_ha_set(topic, t);
 }
 
@@ -281,12 +307,16 @@ static void subscribe_all() {
     s_mq.subscribe(topic);
   }
   s_mq.subscribe("homeassistant/status");
+  s_mq.subscribe("zigbee2mqtt/bridge/state");
 
   const char* tops[8];
   uint8_t n = sensor_map_topics(tops, 8);
   for (uint8_t i = 0; i < n; i++) {
     s_mq.subscribe(tops[i]);
-    Serial.printf("[MQTT] подписка: %s\n", tops[i]);
+    char av[128];
+    snprintf(av, sizeof(av), "%s/availability", tops[i]);
+    s_mq.subscribe(av);
+    Serial.printf("[MQTT] подписка: %s (+availability)\n", tops[i]);
   }
   if (!n) Serial.println("[MQTT] датчиков из HA не привязано (bind add ROOM HA <топик>)");
 }

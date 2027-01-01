@@ -34,6 +34,9 @@ float sensor_map_ow_offset(Role r);
 // Кэш значений из HA. Вызывается транспортом (этап 2) или Serial для отладки.
 void sensor_map_ha_set(const char* topic, float v);
 void sensor_map_dump_ha();
+void sensor_map_ha_alive(const char* topic, bool online);
+void sensor_map_ha_touch(const char* topic);
+void sensor_map_ha_bridge(bool online);
 
 // Агрегация: среднее валидных после отбраковки по медиане.
 bool sensor_map_room(float& out, uint32_t now, float outlier, uint32_t stale_ms);

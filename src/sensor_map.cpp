@@ -11,17 +11,47 @@ static const uint8_t MAX_HA   = 6;
 static Binding s_b[MAX_BIND];
 static uint8_t s_n = 0;
 
+// Кэш значений из HA. Отдельно от привязок: топик приходит от транспорта.
 struct HaVal {
   char topic[96] = {0};
   float v = 0;
   uint32_t ms = 0;
   bool used = false;
+  int8_t alive = -1;   // -1 неизвестно, 0 offline, 1 online
 };
 static HaVal s_ha[MAX_HA];
+static bool s_bridge = true;   // zigbee2mqtt bridge
+
+static HaVal* ha_find(const char* topic) {
+  for (uint8_t i = 0; i < MAX_HA; i++)
+    if (s_ha[i].used && !strcmp(s_ha[i].topic, topic)) return &s_ha[i];
+  return nullptr;
+}
+
+// Живость + страховочный потолок. Батарейные датчики молчат часами —
+// возраст сам по себе не признак отказа.
+static bool ha_lookup(const char* topic, float& v, uint32_t now, uint32_t stale_ms) {
+  if (!s_bridge) return false;                    // мост лёг — источники недостоверны
+  HaVal* h = ha_find(topic);
+  if (!h) return false;
+  if (h->alive == 0) return false;                // явно offline
+  if (!h->ms || (now - h->ms) > stale_ms) return false;
+  v = h->v;
+  return true;
+}
 
 static bool rom_eq(const uint8_t* a, const uint8_t* b) {
   for (int i = 0; i < 8; i++) if (a[i] != b[i]) return false;
   return true;
+}
+
+bool sensor_map_parse_role(const char* s, Role& r) {
+  if (!strcmp(s, "BOILER"))  { r = Role::BOILER;  return true; }
+  if (!strcmp(s, "SUPPLY"))  { r = Role::SUPPLY;  return true; }
+  if (!strcmp(s, "RETURN"))  { r = Role::RETURN;  return true; }
+  if (!strcmp(s, "OUTDOOR")) { r = Role::OUTDOOR; return true; }
+  if (!strcmp(s, "ROOM"))    { r = Role::ROOM;    return true; }
+  return false;
 }
 
 const char* sensor_map_role_name(Role r) {
@@ -35,13 +65,12 @@ const char* sensor_map_role_name(Role r) {
   }
 }
 
-bool sensor_map_parse_role(const char* s, Role& r);   // определена ниже
-
+// ---------- привязки: NVS ----------
 
 void sensor_map_load() {
   s_n = 0;
   Preferences p; p.begin("sens", true);
-  if (!p.isKey("bind")) { p.end(); return; }   // без этого [E] NOT_FOUND в логе
+  if (!p.isKey("bind")) { p.end(); return; }
   size_t len = p.getBytesLength("bind");
   if (!len) { p.end(); return; }
   char* buf = (char*)malloc(len + 1);
@@ -73,13 +102,6 @@ void sensor_map_load() {
     s_b[s_n++] = b;
   }
   free(buf);
-}
-
-bool sensor_map_set_offset(uint8_t idx, float offset) {
-  if (idx >= s_n) return false;
-  s_b[idx].offset = offset;
-  sensor_map_save();
-  return true;
 }
 
 void sensor_map_save() {
@@ -115,15 +137,6 @@ bool sensor_map_get(uint8_t i, Binding& out) {
   if (i >= s_n) return false;
   out = s_b[i];
   return true;
-}
-
-bool sensor_map_parse_role(const char* s, Role& r) {
-  if (!strcmp(s, "BOILER"))  { r = Role::BOILER;  return true; }
-  if (!strcmp(s, "SUPPLY"))  { r = Role::SUPPLY;  return true; }
-  if (!strcmp(s, "RETURN"))  { r = Role::RETURN;  return true; }
-  if (!strcmp(s, "OUTDOOR")) { r = Role::OUTDOOR; return true; }
-  if (!strcmp(s, "ROOM"))    { r = Role::ROOM;    return true; }
-  return false;
 }
 
 bool sensor_map_add(Role r, SrcKind s, const uint8_t* rom, const char* topic,
@@ -191,33 +204,47 @@ float sensor_map_ow_offset(Role r) {
   return 0.0f;
 }
 
-void sensor_map_ha_set(const char* topic, float v) {
-  if (!topic || !topic[0]) return;
-  if (v != v) return;                       // NaN игнорируем
-  uint8_t free_i = MAX_HA;
-  for (uint8_t i = 0; i < MAX_HA; i++) {
-    if (s_ha[i].used && !strcmp(s_ha[i].topic, topic)) {
-      s_ha[i].v = v; s_ha[i].ms = millis(); return;
-    }
-    if (!s_ha[i].used && free_i == MAX_HA) free_i = i;
-  }
-  if (free_i == MAX_HA) return;
-  s_ha[free_i].used = true;
-  strncpy(s_ha[free_i].topic, topic, sizeof(s_ha[free_i].topic) - 1);
-  s_ha[free_i].topic[sizeof(s_ha[free_i].topic)-1] = 0;
-  s_ha[free_i].v = v;
-  s_ha[free_i].ms = millis();
+bool sensor_map_set_offset(uint8_t idx, float offset) {
+  if (idx >= s_n) return false;
+  s_b[idx].offset = offset;
+  sensor_map_save();
+  return true;
 }
 
-static bool ha_lookup(const char* topic, float& v, uint32_t now, uint32_t stale_ms) {
-  for (uint8_t i = 0; i < MAX_HA; i++) {
-    if (!s_ha[i].used || strcmp(s_ha[i].topic, topic)) continue;
-    if (!s_ha[i].ms || (now - s_ha[i].ms) > stale_ms) return false;
-    v = s_ha[i].v;
-    return true;
+// ---------- значения из HA ----------
+
+void sensor_map_ha_bridge(bool online) { s_bridge = online; }
+
+void sensor_map_ha_set(const char* topic, float v) {
+  if (!topic || !topic[0] || v != v) return;
+  HaVal* h = ha_find(topic);
+  if (!h) {
+    uint8_t free_i = MAX_HA;
+    for (uint8_t i = 0; i < MAX_HA; i++) if (!s_ha[i].used) { free_i = i; break; }
+    if (free_i == MAX_HA) return;
+    h = &s_ha[free_i];
+    h->used = true;
+    strncpy(h->topic, topic, sizeof(h->topic) - 1);
+    h->topic[sizeof(h->topic)-1] = 0;
   }
-  return false;
+  h->v = v; h->ms = millis(); h->alive = 1;   // пришло значение — датчик жив
 }
+
+// Любое сообщение от топика датчика (влажность, батарея) — живность подтверждена.
+void sensor_map_ha_touch(const char* topic) {
+  HaVal* h = ha_find(topic);
+  if (!h) return;
+  h->ms = millis(); h->alive = 1;
+}
+
+void sensor_map_ha_alive(const char* topic, bool online) {
+  HaVal* h = ha_find(topic);
+  if (!h) return;
+  h->alive = online ? 1 : 0;
+  if (online) h->ms = millis();
+}
+
+// ---------- агрегация ----------
 
 bool sensor_map_room(float& out, uint32_t now, float outlier, uint32_t stale_ms) {
   float v[6]; uint8_t n = 0;
@@ -264,6 +291,8 @@ uint8_t sensor_map_topics(const char** out, uint8_t max) {
   return n;
 }
 
+// ---------- дампы ----------
+
 void sensor_map_dump() {
   if (!s_n) { Serial.println("привязок нет: роли по порядку ROM"); return; }
   for (uint8_t i = 0; i < s_n; i++) {
@@ -285,8 +314,10 @@ void sensor_map_dump_ha() {
   for (uint8_t i = 0; i < MAX_HA; i++) {
     if (!s_ha[i].used) continue;
     any = true;
-    Serial.printf("%s = %.2f, age=%lus\n", s_ha[i].topic, (double)s_ha[i].v,
-                  (unsigned long)((now - s_ha[i].ms) / 1000));
+    const char* st = s_ha[i].alive < 0 ? "?" : (s_ha[i].alive ? "online" : "OFFLINE");
+    Serial.printf("%s = %.2f, age=%lus, %s\n", s_ha[i].topic, (double)s_ha[i].v,
+                  (unsigned long)((now - s_ha[i].ms) / 1000), st);
   }
+  if (!s_bridge) Serial.println("мост zigbee2mqtt OFFLINE — источники из HA недоступны");
   if (!any) Serial.println("значений из HA нет");
 }
