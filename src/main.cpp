@@ -15,6 +15,9 @@ static TaskHandle_t s_net_handle = nullptr;
 struct AlarmSt { uint32_t last_faults=0; bool acked=false; uint32_t next_ms=0; uint8_t phase=0; uint32_t ph_ms=0; };
 static AlarmSt& al() { static AlarmSt s; return s; }
 static void alarm_ack() { al().acked = true; }
+struct ConsoleSt { char buf[192]; uint8_t n = 0; bool log_on = true; };
+static ConsoleSt& cs() { static ConsoleSt s; return s; }
+static bool console_busy() { return cs().n != 0; }
 
 // Двойной короткий сигнал раз в 10 с, пока есть latch-авария и она не квитирована.
 static void alarm_tick() {
@@ -103,17 +106,23 @@ static void console_exec(char* line) {
 
   if (strcmp(cmd, "help") == 0) {
     Serial.println("команды:");
-    Serial.println("  info               — состояние");
-    Serial.println("  cfg                — эффективный конфиг (то, что реально в NVS)");
-    Serial.println("  faults             — биты активных аварий");
-    Serial.println("  maint              — вход/выход MAINTENANCE");
-    Serial.println("  ack                — квитировать аварии и заглушить зуммер");
-    Serial.println("  ow rescan          — перечислить датчики 1-Wire");
-    Serial.println("  wifi status        — состояние сети");
-    Serial.println("  wifi <ssid> <pass> — задать сеть (SSID без пробелов)");
-    Serial.println("  relay pump [ms]    — тест насоса, максимум 30000");
-    Serial.println("  relay gas  [ms]    — тест газ+насос, максимум 5000");
-    Serial.println("  relay off          — снять тест немедленно");
+    Serial.println("  info                    — состояние");
+    Serial.println("  cfg                     — эффективный конфиг");
+    Serial.println("  faults                  — биты активных аварий");
+    Serial.println("  log on | log off        — периодическая печать состояния");
+    Serial.println("  maint                   — вход/выход MAINTENANCE");
+    Serial.println("  ack                     — квитировать и заглушить зуммер");
+    Serial.println("  ow list                 — найденные датчики: ROM, роль, температура");
+    Serial.println("  ow rescan               — перечислить датчики заново");
+    Serial.println("  bind list               — привязки ролей");
+    Serial.println("  bind add <ROLE> OW <ROM> [offset]");
+    Serial.println("  bind add <ROLE> HA <топик с пробелами>");
+    Serial.println("  bind offset <idx> <value>");
+    Serial.println("  bind del <idx> | bind clear");
+    Serial.println("  ha <топик> <value>      — отладочная инъекция значения из HA");
+    Serial.println("  ha list                 — кэш значений из HA");
+    Serial.println("  wifi status | wifi <ssid> <pass>");
+    Serial.println("  relay pump|gas [ms] | relay off");
   } else if (strcmp(cmd, "info") == 0) {
     auto s = state_get();
     auto rt = relay_test_state();
@@ -137,13 +146,19 @@ static void console_exec(char* line) {
 #undef PR_C
 #undef PR_B
 #undef PR_E
+  } else if (strcmp(cmd, "log") == 0) {
+    char* a = strtok(nullptr, " \t");
+    if (!a) { Serial.println("log on | log off"); return; }
+    if (!strcmp(a, "on"))  { cs().log_on = true;  Serial.println("OK печать включена"); }
+    else if (!strcmp(a, "off")) { cs().log_on = false; Serial.println("OK печать выключена"); }
+    else Serial.println("log on | log off");
   } else if (strcmp(cmd, "faults") == 0) {
     uint32_t f = state_get().faults;
     if (!f) Serial.println("аварий нет");
     else {
       Serial.printf("маска 0x%08lX, биты:", (unsigned long)f);
       for (uint8_t b = 0; b < 32; b++) if (f & (1u << b)) Serial.printf(" %u", b);
-      Serial.println("  (расшифровка — docs/log-format.md)");
+      Serial.println();
     }
   } else if (strcmp(cmd, "maint") == 0) {
     toggle_maint();
@@ -151,8 +166,66 @@ static void console_exec(char* line) {
     faults_ack(); alarm_ack();
   } else if (strcmp(cmd, "ow") == 0) {
     char* sub = strtok(nullptr, " \t");
-    if (sub && strcmp(sub, "rescan") == 0) { sensors_request_rescan(); Serial.println("OK rescan"); }
-    else Serial.println("ow rescan");
+    if (!sub) { Serial.println("ow list | ow rescan"); return; }
+    if (!strcmp(sub, "list")) sensors_dump();
+    else if (!strcmp(sub, "rescan")) { sensors_request_rescan(); Serial.println("OK rescan"); }
+    else Serial.println("ow list | ow rescan");
+  } else if (strcmp(cmd, "bind") == 0) {
+    char* sub = strtok(nullptr, " \t");
+    if (!sub) { Serial.println("bind list|add|offset|del|clear"); return; }
+    if (!strcmp(sub, "list"))  { sensor_map_dump(); return; }
+    if (!strcmp(sub, "clear")) { sensor_map_clear(); sensors_request_rescan(); Serial.println("OK"); return; }
+    if (!strcmp(sub, "del")) {
+      char* a = strtok(nullptr, " \t");
+      if (!a) { Serial.println("bind del <idx>"); return; }
+      Serial.println(sensor_map_del((uint8_t)strtoul(a, nullptr, 10)) ? "OK" : "E_IDX");
+      sensors_request_rescan();
+      return;
+    }
+    if (!strcmp(sub, "offset")) {
+      char* a = strtok(nullptr, " \t");
+      char* v = strtok(nullptr, " \t");
+      if (!a || !v) { Serial.println("bind offset <idx> <value>"); return; }
+      Serial.println(sensor_map_set_offset((uint8_t)strtoul(a,nullptr,10), strtof(v,nullptr)) ? "OK" : "E_IDX");
+      return;
+    }
+    if (!strcmp(sub, "add")) {
+      char* rs = strtok(nullptr, " \t");
+      char* ss = strtok(nullptr, " \t");
+      if (!rs || !ss) { Serial.println("bind add <ROLE> OW <ROM> [offset] | bind add <ROLE> HA <топик>"); return; }
+      Role r;
+      if (!sensor_map_parse_role(rs, r)) { Serial.println("E_ROLE"); return; }
+      const char* err = nullptr;
+      bool ok;
+      if (!strcmp(ss, "OW")) {
+        char* id = strtok(nullptr, " \t");
+        char* os = strtok(nullptr, " \t");
+        if (!id) { Serial.println("bind add <ROLE> OW <ROM> [offset]"); return; }
+        float off = os ? strtof(os, nullptr) : 0.0f;
+        uint64_t v = strtoull(id, nullptr, 16);
+        uint8_t rom[8];
+        for (int i = 7; i >= 0; i--) { rom[i] = (uint8_t)(v & 0xFF); v >>= 8; }
+        ok = sensor_map_add(r, SrcKind::OW, rom, nullptr, off, &err);
+      } else if (!strcmp(ss, "HA")) {
+        // Остаток строки целиком: топик может содержать пробелы и кириллицу.
+        char* topic = strtok(nullptr, "");
+        while (topic && (*topic == ' ' || *topic == '\t')) topic++;
+        if (!topic || !*topic) { Serial.println("bind add <ROLE> HA <топик>"); return; }
+        ok = sensor_map_add(r, SrcKind::HA, nullptr, topic, 0.0f, &err);
+      } else { Serial.println("E_SOURCE"); return; }
+      Serial.println(ok ? "OK" : err);
+      sensors_request_rescan();
+      return;
+    }
+    Serial.println("bind list|add|offset|del|clear");
+  } else if (strcmp(cmd, "ha") == 0) {
+    char* a = strtok(nullptr, " \t");
+    if (!a) { Serial.println("ha <топик> <value> | ha list"); return; }
+    if (!strcmp(a, "list")) { sensor_map_dump_ha(); return; }
+    char* v = strtok(nullptr, " \t");
+    if (!v) { Serial.println("ha <топик> <value>"); return; }
+    sensor_map_ha_set(a, strtof(v, nullptr));
+    Serial.println("OK");
   } else if (strcmp(cmd, "wifi") == 0) {
     char* a1 = strtok(nullptr, " \t");
     if (!a1) { Serial.println("wifi status | wifi <ssid> <pass>"); return; }
@@ -188,67 +261,29 @@ static void console_exec(char* line) {
     const char* err = nullptr;
     if (relay_test_start(t, ms, &err)) Serial.println("OK");
     else Serial.printf("ОТКАЗ %s\n", err);
-  } else if (strcmp(cmd, "bind") == 0) {
-    char* sub = strtok(nullptr, " \t");
-    if (!sub) { Serial.println("bind list|ha|add|del|clear"); return; }
-    if (!strcmp(sub, "list")) { sensor_map_dump(); return; }
-    if (!strcmp(sub, "ha"))   { sensor_map_dump_ha(); return; }
-    if (!strcmp(sub, "clear")){ sensor_map_clear(); sensors_request_rescan(); Serial.println("OK"); return; }
-    if (!strcmp(sub, "del")) {
-      char* a = strtok(nullptr, " \t");
-      if (!a) { Serial.println("bind del <idx>"); return; }
-      Serial.println(sensor_map_del((uint8_t)strtoul(a,nullptr,10)) ? "OK" : "E_IDX");
-      sensors_request_rescan();
-      return;
-    }
-    if (!strcmp(sub, "add")) {
-      char* rs = strtok(nullptr, " \t");
-      char* ss = strtok(nullptr, " \t");
-      char* id = strtok(nullptr, " \t");
-      char* os = strtok(nullptr, " \t");
-      if (!rs || !ss || !id) { Serial.println("bind add <ROLE> OW|HA <ROM|topic> [offset]"); return; }
-      Role r; 
-      if (!sensor_map_parse_role(rs, r)) { Serial.println("E_ROLE"); return; }
-      float off = os ? strtof(os, nullptr) : 0.0f;
-      const char* err = nullptr;
-      bool ok;
-      if (!strcmp(ss, "OW")) {
-        uint64_t v = strtoull(id, nullptr, 16);
-        uint8_t rom[8];
-        for (int i = 7; i >= 0; i--) { rom[i] = (uint8_t)(v & 0xFF); v >>= 8; }
-        ok = sensor_map_add(r, SrcKind::OW, rom, nullptr, off, &err);
-      } else if (!strcmp(ss, "HA")) {
-        ok = sensor_map_add(r, SrcKind::HA, nullptr, id, off, &err);
-      } else { Serial.println("E_SOURCE"); return; }
-      Serial.println(ok ? "OK" : err);
-      sensors_request_rescan();
-      return;
-    }
-    Serial.println("bind list|ha|add|del|clear");
-  } else if (strcmp(cmd, "ha") == 0) {
-    // Отладочная инъекция значения без брокера: ha <topic> <value>
-    char* t = strtok(nullptr, " \t");
-    char* v = strtok(nullptr, " \t");
-    if (!t || !v) { Serial.println("ha <topic> <value>"); return; }
-    sensor_map_ha_set(t, strtof(v, nullptr));
-    Serial.println("OK");}
-    else {
+  } else {
     Serial.println("неизвестная команда, help");
   }
 }
 
 static void serial_console() {
-  static char buf[64];
-  static uint8_t n = 0;
+  ConsoleSt& c = cs();
   while (Serial.available()) {
-    char c = (char)Serial.read();
-    if (c == '\r') continue;
-    if (c == '\n') {
-      buf[n] = 0; n = 0;
-      if (buf[0]) console_exec(buf);
-    } else if (n < sizeof(buf) - 1) {
-      buf[n++] = c;
+    char ch = (char)Serial.read();
+    if (ch == '\r') continue;
+    if (ch == '\n') {
+      c.buf[c.n] = 0;
+      Serial.println();
+      uint8_t n = c.n;
+      c.n = 0;
+      if (n) console_exec(c.buf);
+      continue;
     }
+    if (ch == 8 || ch == 127) {
+      if (c.n) { c.n--; Serial.print("\b \b"); }
+      continue;
+    }
+    if (c.n < sizeof(c.buf) - 1) { c.buf[c.n++] = ch; Serial.write(ch); }
   }
 }
 
@@ -287,7 +322,7 @@ void loop() {
   if (millis() - res_last >= 900000UL) { res_last = millis(); res_save(); }
 
   static uint32_t last = 0;
-  if (millis() - last >= 5000) {
+  if (cs().log_on && !console_busy() && millis() - last >= 5000) {
     last = millis();
     auto s = state_get();
     auto sd = storage_sd_status();

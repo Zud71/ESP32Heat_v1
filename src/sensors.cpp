@@ -39,6 +39,28 @@ void sensors_set_room_external(float t, uint32_t ttl_s) {
   portEXIT_CRITICAL(&s_mux);
 }
 
+void sensors_dump() {
+  const int buspin[3] = { pins::OW_BOILER, pins::OW_LOOP, pins::OW_OUT };
+  uint8_t total = 0;
+  for (uint8_t bi = 0; bi < 3; bi++) {
+    Bus& b = buses[bi];
+    for (uint8_t i = 0; i < b.n; i++) {
+      Dev& d = b.devs[i];
+      uint64_t v = 0;
+      for (int k = 0; k < 8; k++) v = (v << 8) | d.rom[k];
+      char tb[16];
+      if (d.valid) snprintf(tb, sizeof(tb), "%.2f", (double)d.value);
+      else         snprintf(tb, sizeof(tb), "---");
+      Serial.printf("bus=GPIO%d rom=%016llX role=%-8s t=%-7s valid=%u err=%lu\n",
+                    buspin[bi], (unsigned long long)v,
+                    sensor_map_role_name(d.role), tb,
+                    d.valid ? 1u : 0u, (unsigned long)d.err);
+      total++;
+    }
+  }
+  if (!total) Serial.println("датчиков не найдено; ow rescan для повторного поиска");
+}
+
 
 static bool read_scratchpad(OneWire& ow, const uint8_t* a, float& out, bool& poweron) {
   uint8_t sp[9];

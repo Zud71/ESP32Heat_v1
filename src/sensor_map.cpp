@@ -24,7 +24,7 @@ static bool rom_eq(const uint8_t* a, const uint8_t* b) {
   return true;
 }
 
-static const char* role_name(Role r) {
+const char* sensor_map_role_name(Role r) {
   switch (r) {
     case Role::BOILER:  return "BOILER";
     case Role::SUPPLY:  return "SUPPLY";
@@ -73,12 +73,19 @@ void sensor_map_load() {
   free(buf);
 }
 
+bool sensor_map_set_offset(uint8_t idx, float offset) {
+  if (idx >= s_n) return false;
+  s_b[idx].offset = offset;
+  sensor_map_save();
+  return true;
+}
+
 void sensor_map_save() {
   JsonDocument doc;
   JsonArray arr = doc.to<JsonArray>();
   for (uint8_t i = 0; i < s_n; i++) {
     JsonObject o = arr.add<JsonObject>();
-    o["role"] = role_name(s_b[i].role);
+    o["role"] = sensor_map_role_name(s_b[i].role);
     o["source"] = (s_b[i].src == SrcKind::HA) ? "HA" : "OW";
     o["offset"] = s_b[i].offset;
     if (s_b[i].src == SrcKind::OW) {
@@ -258,7 +265,7 @@ uint8_t sensor_map_topics(const char** out, uint8_t max) {
 void sensor_map_dump() {
   if (!s_n) { Serial.println("привязок нет: роли по порядку ROM"); return; }
   for (uint8_t i = 0; i < s_n; i++) {
-    Serial.printf("[%u] %-8s ", i, role_name(s_b[i].role));
+    Serial.printf("[%u] %-8s ", i, sensor_map_role_name(s_b[i].role));
     if (s_b[i].src == SrcKind::OW) {
       uint64_t v = 0;
       for (int k = 0; k < 8; k++) v = (v << 8) | s_b[i].rom[k];

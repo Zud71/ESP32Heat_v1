@@ -7,3 +7,12 @@ relay pump 3000    → насос на 3 с: полярность модуля, 
 relay gas 2000     → газ+насос на 2 с: прозвонка контакта, напряжение катушки
 relay off          → снять досрочно
 info               → состояние
+
+
+ow list
+bind add SUPPLY OW <ROM подачи>
+bind add RETURN OW <ROM обратки>
+ow list
+
+bind add ROOM HA zigbee2mqtt/Температура кухня большая 9
+bind list

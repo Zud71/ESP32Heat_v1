@@ -41,3 +41,6 @@ bool sensor_map_outdoor(float& out, uint32_t now, uint32_t stale_ms);
 
 // Топики для подписки.
 uint8_t sensor_map_topics(const char** out, uint8_t max);
+
+const char* sensor_map_role_name(Role r);
+bool sensor_map_set_offset(uint8_t idx, float offset);

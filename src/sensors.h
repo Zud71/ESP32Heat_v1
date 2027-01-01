@@ -29,3 +29,4 @@ SensorSnapshot sensors_get();
 void sensors_set_room_external(float t, uint32_t ttl_s);
 void sensors_notify_gas(bool on);
 void sensors_request_rescan();
+void sensors_dump();
