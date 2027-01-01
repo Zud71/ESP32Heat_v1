@@ -1,7 +1,6 @@
 import os
 import subprocess
 import sys
-import time
 
 # === НАСТРОЙКИ ===
 PORT = "COM12"
@@ -13,7 +12,8 @@ SECTOR_SIZE = 4 * 1024   # 4 КБ
 
 TOTAL_SIZE = FLASH_SIZE_MB * 1024 * 1024
 
-ESPTOOL_PATH = os.path.expanduser(r"~\.platformio\packages\tool-esptoolpy\esptool.py")
+# Используем тот же esptool, что и PlatformIO (или укажите полный путь из $esp)
+ESPTOOL_PATH = os.path.expanduser(r"~\.platformio\packages\tool-esptoolpy\esptool")
 ESPTOOL_CMD = [sys.executable, ESPTOOL_PATH] if os.path.exists(ESPTOOL_PATH) else ["esptool"]
 
 TMP_ZEROS = "tmp_zeros.bin"
@@ -21,13 +21,12 @@ TMP_PATTERN = "tmp_pattern.bin"
 
 
 def run_esptool(args):
-    # Флаг --after no-reset не дает порту отваливаться при частых перезапусках
-    cmd = ESPTOOL_CMD + ["--chip", CHIP, "--port", PORT, "--baud", BAUD, "--after", "no-reset"] + args
+    cmd = ESPTOOL_CMD + ["--chip", CHIP, "--port", PORT, "--baud", BAUD] + args
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    time.sleep(0.1)  # Небольшая пауза для стабилизации COM-порта
     return res.returncode == 0, res.stdout + res.stderr
+
 
 
 def create_test_files(size):
@@ -59,33 +58,35 @@ def test_region(offset, size):
 
 
 def main():
-    print("Проверка непроверенных участков (начало и хвост)...\n")
-    bad_sectors = []
+    print(f"Команда запуска: {' '.join(ESPTOOL_CMD)}")
+    print(f"Проверка флеш-памяти с 0x010000 по 0x{TOTAL_SIZE - 1:06X}...\n")
 
-    # Список непроверенных диапазонов: (начальный_адрес, конечный_адрес, размер_шага)
-    ranges_to_check = [
-        (0x010000, 0x040000, 0x030000),      # Начало (192 КБ: где ota_0 и бутлоадер)
-        (0xF80000, TOTAL_SIZE, BLOCK_SIZE),  # Конец (последние 512 КБ)
-    ]
+    bad_sectors = []
+    first_error_shown = False
 
     try:
-        for start_addr, end_addr, step in ranges_to_check:
-            for offset in range(start_addr, end_addr, step):
-                chunk_end = offset + step - 1
-                sys.stdout.write(f"Участок 0x{offset:06X} - 0x{chunk_end:06X} ... ")
-                sys.stdout.flush()
+        # Начинаем с 0x040000 (256 КБ), а первые 256 КБ (с 0x008000) проверим отдельно по секторам
+        for offset in range(0x040000, TOTAL_SIZE, BLOCK_SIZE):
+            end_offset = offset + BLOCK_SIZE - 1
+            sys.stdout.write(f"Блок 0x{offset:06X} - 0x{end_offset:06X} ... ")
+            sys.stdout.flush()
 
-                ok, err_log = test_region(offset, step)
-                if ok:
-                    print("OK")
-                else:
-                    print("ОШИБКА! Сканирую по секторам (4 КБ)...")
-                    print(err_log.strip()[-300:])
-                    for sec_offset in range(offset, offset + step, SECTOR_SIZE):
-                        sec_ok, _ = test_region(sec_offset, SECTOR_SIZE)
-                        if not sec_ok:
-                            print(f"  [!] Битый сектор: 0x{sec_offset:06X}")
-                            bad_sectors.append(sec_offset)
+            ok, err_log = test_region(offset, BLOCK_SIZE)
+            if ok:
+                print("OK")
+            else:
+                print("ОШИБКА! Сканирую по секторам (4 КБ)...")
+                if not first_error_shown:
+                    print("\n--- Лог первой ошибки (для проверки) ---")
+                    print(err_log.strip()[-500:])
+                    print("----------------------------------------\n")
+                    first_error_shown = True
+
+                for sec_offset in range(offset, offset + BLOCK_SIZE, SECTOR_SIZE):
+                    sec_ok, _ = test_region(sec_offset, SECTOR_SIZE)
+                    if not sec_ok:
+                        print(f"  [!] Битый сектор: 0x{sec_offset:06X}")
+                        bad_sectors.append(sec_offset)
 
     finally:
         for tmp in (TMP_ZEROS, TMP_PATTERN):
@@ -94,7 +95,7 @@ def main():
 
     print("\n" + "=" * 50)
     if not bad_sectors:
-        print("Оба участка полностью исправны! Весь чип 16 МБ чист.")
+        print("Битых секторов с 0x040000 по 0xFFFFFF не найдено!")
     else:
         print(f"Найдено поврежденных секторов: {len(bad_sectors)}")
         for addr in bad_sectors:

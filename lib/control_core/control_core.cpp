@@ -253,8 +253,23 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
     }
   } else maint_since_ = 0;
 
-  bool frost = c.frost_en && ((in.room_valid && in.t_room < c.frost_on) ||
-                              (!in.room_valid && in.supply_valid && in.t_supply < 10.0f));
+  // Антизамерзание с гистерезисом. Память — состояние FROST автомата:
+  // вход по frost_on, выход по frost_on + frost_hyst. Без памяти признак
+  // дребезжал у порога и щёлкал газом.
+  bool frost = false;
+  if (c.frost_en) {
+    bool was = (fsm_.st == FsmState::FROST);
+    if (in.room_valid) {
+      frost = was ? (in.t_room < c.frost_on + c.frost_hyst)
+                  : (in.t_room < c.frost_on);
+    } else if (in.supply_valid) {
+      frost = was ? (in.t_supply < 10.0f + c.frost_hyst)
+                  : (in.t_supply < 10.0f);
+    } else {
+      frost = was;   // данных нет — держим прежнее решение, это консервативно
+    }
+  }
+
   float ff = weather_ff(c, in.t_out, in.out_valid);
   float target = last_target_;
 
@@ -290,7 +305,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   if (c.source == Source::ROOM && !in.room_valid && c.room_fallback == RoomFallback::STOP) demand = false;
 
   // --- насос: правило по температуре и таймеру выбега ---
-  // Невалидный датчик трактуем как «ниже минимума»: таймер идёт, насос гаснет.
   bool temp_ok = in.boiler_valid && in.t_boiler >= c.cool_min;
   if (!temp_ok) { if (!below_since_) below_since_ = now; }
   else below_since_ = 0;
@@ -315,8 +329,6 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   pin.flow_fault = (fact & F_NO_FLOW) != 0;
   pin.relay_welded = (fact & F_RELAY_WELDED) != 0;
   pin.pump_running = pump_base;
-  // Насос включается одновременно с газом, а не до него: обратная связь по насосу
-  // отсутствует, требовать его работы до розжига означало бы клинч.
   pin.pump_required = false;
   pin.mode_allows_heat = (mode_ == Mode::AUTO || mode_ == Mode::MANUAL) || frost;
   pin.demand = demand;
@@ -335,8 +347,7 @@ ControlOut Controller::step(const Config& c, const ControlIn& in) {
   fi.demand = demand; fi.frost = frost;
   fi.mode_off_summer = (mode_ == Mode::OFF || mode_ == Mode::SUMMER) && !frost;
   fi.safety_ok = (fsm_sm == 0);
-  fi.exercise_req = false;   // упражнение насоса считается отдельно
-  // FSM не должен задерживать газ выбегом насоса — насосом управляем правилом.
+  fi.exercise_req = false;
   Config fc = c; fc.pump_lead = 0; fc.pump_lag = 0;
   fsm_.step(fi, fc, now);
 

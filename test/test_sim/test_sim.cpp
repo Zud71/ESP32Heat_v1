@@ -66,6 +66,25 @@ void test_sensor_fault_live_auto_resume() {
   TEST_ASSERT_TRUE(r.out.gas);
 }
 
+void test_frost_hysteresis_no_chatter() {
+  Runner r; r.begin();
+  r.cfg.mode = heat::Mode::OFF;
+  r.ctrl.set_mode(heat::Mode::OFF);
+  r.plant.t_room = 4.0; r.plant.t_out = -20;
+  r.run(60);
+  TEST_ASSERT_EQUAL(heat::FsmState::FROST, r.out.fsm);
+
+  // Выше порога входа (5), ниже порога выхода (5+2=7) — держимся.
+  r.plant.t_room = 6.0;
+  r.run(30);
+  TEST_ASSERT_EQUAL(heat::FsmState::FROST, r.out.fsm);
+
+  // Выше порога выхода — выходим.
+  r.plant.t_room = 8.0;
+  r.run(30);
+  TEST_ASSERT_NOT_EQUAL(heat::FsmState::FROST, r.out.fsm);
+}
+
 // Регрессия на клинч "насос ↔ разрешение": газ обязан зажечься с холодного старта.
 void test_gas_ignites_from_cold() {
   Runner r; r.begin();
