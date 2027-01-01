@@ -15,9 +15,7 @@ static TaskHandle_t s_net_handle = nullptr;
 struct AlarmSt { uint32_t last_faults=0; bool acked=false; uint32_t next_ms=0; uint8_t phase=0; uint32_t ph_ms=0; };
 static AlarmSt& al() { static AlarmSt s; return s; }
 static void alarm_ack() { al().acked = true; }
-struct ConsoleSt { char buf[192]; uint8_t n = 0; bool log_on = true; };
-static ConsoleSt& cs() { static ConsoleSt s; return s; }
-static bool console_busy() { return cs().n != 0; }
+static void console_redraw();   // определение ниже, до console_exec
 
 // Двойной короткий сигнал раз в 10 с, пока есть latch-авария и она не квитирована.
 static void alarm_tick() {
@@ -98,6 +96,53 @@ void setup() {
   xTaskCreatePinnedToCore(net_task,       "net",   4096, nullptr,  6, &s_net_handle,  0);
 
   Serial.println("[ESP32Heat] tasks started");
+  Serial.println("консоль: help — список команд, log on — включить печать состояния");
+  console_redraw();
+}
+
+struct ConsoleSt {
+  char buf[192];
+  uint8_t n = 0;
+  bool log_on = false;          // по умолчанию печать состояния выключена
+  uint8_t esc = 0;
+  char hist[4][192];
+  uint8_t hist_n = 0, hist_pos = 0;
+  uint32_t redraw_ms = 0;
+};
+static ConsoleSt& cs() { static ConsoleSt s; return s; }
+
+static void console_redraw() {
+  ConsoleSt& c = cs();
+  Serial.print("\r\x1b[Kheat> ");
+  if (c.n) Serial.write((const uint8_t*)c.buf, c.n);
+  c.redraw_ms = millis();
+}
+
+static void console_history_push(const char* line) {
+  ConsoleSt& c = cs();
+  if (c.hist_n && !strcmp(c.hist[c.hist_n - 1], line)) { c.hist_pos = c.hist_n; return; }
+  if (c.hist_n < 4) {
+    strncpy(c.hist[c.hist_n], line, 191); c.hist[c.hist_n][191] = 0; c.hist_n++;
+  } else {
+    for (uint8_t i = 0; i < 3; i++) memcpy(c.hist[i], c.hist[i + 1], 192);
+    strncpy(c.hist[3], line, 191); c.hist[3][191] = 0;
+  }
+  c.hist_pos = c.hist_n;
+}
+
+static void console_history(int8_t dir) {
+  ConsoleSt& c = cs();
+  if (!c.hist_n) return;
+  int16_t p = (int16_t)c.hist_pos + dir;
+  if (p < 0 || p > (int16_t)c.hist_n) return;
+  c.hist_pos = (uint8_t)p;
+  if (c.hist_pos == c.hist_n) { c.n = 0; c.buf[0] = 0; }
+  else {
+    strncpy(c.buf, c.hist[c.hist_pos], sizeof(c.buf) - 1);
+    c.buf[sizeof(c.buf) - 1] = 0;
+    c.n = (uint8_t)strlen(c.buf);
+  }
+  console_redraw();
 }
 
 static void console_exec(char* line) {
@@ -109,7 +154,7 @@ static void console_exec(char* line) {
     Serial.println("  info                    — состояние");
     Serial.println("  cfg                     — эффективный конфиг");
     Serial.println("  faults                  — биты активных аварий");
-    Serial.println("  log on | log off        — периодическая печать состояния");
+    Serial.println("  log on | log off        — печать состояния (по умолчанию выключена)");
     Serial.println("  maint                   — вход/выход MAINTENANCE");
     Serial.println("  ack                     — квитировать и заглушить зуммер");
     Serial.println("  ow list                 — найденные датчики: ROM, роль, температура");
@@ -269,24 +314,50 @@ static void console_exec(char* line) {
 static void serial_console() {
   ConsoleSt& c = cs();
   while (Serial.available()) {
-    char ch = (char)Serial.read();
-    if (ch == '\r') continue;
-    if (ch == '\n') {
+    int ch = Serial.read();
+    if (ch < 0) break;
+
+    // ESC-последовательности: стрелки — история, прочее глотаем.
+    if (c.esc) {
+      if (c.esc == 1) { c.esc = (ch == '[' || ch == 'O') ? 2 : 0; continue; }
+      c.esc = 0;
+      if (ch == 'A') console_history(-1);
+      else if (ch == 'B') console_history(+1);
+      continue;
+    }
+    if (ch == 27) { c.esc = 1; continue; }
+
+    if (ch == '\r' || ch == '\n') {
       c.buf[c.n] = 0;
       Serial.println();
-      uint8_t n = c.n;
-      c.n = 0;
-      if (n) console_exec(c.buf);
+      if (c.n) {
+        char line[192];
+        memcpy(line, c.buf, c.n + 1);
+        c.n = 0;
+        console_history_push(line);
+        console_exec(line);
+      }
+      console_redraw();
       continue;
     }
-    if (ch == 8 || ch == 127) {
-      if (c.n) { c.n--; Serial.print("\b \b"); }
+    if (ch == 8 || ch == 127) {                 // Backspace
+      if (c.n) { c.n--; console_redraw(); }
       continue;
     }
-    if (c.n < sizeof(c.buf) - 1) { c.buf[c.n++] = ch; Serial.write(ch); }
-  }
-}
+    if (ch == 21) { c.n = 0; console_redraw(); continue; }   // Ctrl-U
+    if (ch == 3)  { c.n = 0; Serial.println("^C"); console_redraw(); continue; }
+    if (ch == 9)  continue;                     // Tab
 
+    // Печатаемые ASCII и байты UTF-8 (кириллица в топиках).
+    if (ch >= 32 && ch != 127 && c.n < sizeof(c.buf) - 1) {
+      c.buf[c.n++] = (char)ch;
+      Serial.write((uint8_t)ch);
+    }
+  }
+
+  // Если асинхронная строка затёрла ввод — восстанавливаем строку ввода.
+  if (c.n && millis() - c.redraw_ms >= 300) console_redraw();
+}
 
 void loop() {
   serial_console();
@@ -322,13 +393,14 @@ void loop() {
   if (millis() - res_last >= 900000UL) { res_last = millis(); res_save(); }
 
   static uint32_t last = 0;
-  if (cs().log_on && !console_busy() && millis() - last >= 5000) {
+  if (cs().log_on && millis() - last >= 5000) {
     last = millis();
     auto s = state_get();
     auto sd = storage_sd_status();
     auto n = net_status();
     auto o = ota_status();
     char b1[12], b2[12], b3[12], b4[12], b5[12], b6[12];
+    Serial.print("\r\x1b[K");
     Serial.printf("fsm=%u mode=%u Tb=%s Ts=%s Tr=%s room=%s out=%s tgt=%.1f emf=%s "
                   "gas=%d pump=%d test=%d faults=0x%08lX cyc=%lu/%lu sd=%d rec=%lu | "
                   "sta=%d ip=%s ap=%d heap=%lu | ota ph=%u pend=%d att=%lu/%lu keys=%u\n",
@@ -349,6 +421,7 @@ void loop() {
       o.pubkey_count);
     if (sd.last_error[0]) Serial.printf("[SD] %s\n", sd.last_error);
     if (o.error_code[0]) Serial.printf("[OTA] %s\n", o.error_code);
+    console_redraw();
   }
   vTaskDelay(pdMS_TO_TICKS(50));
 }

@@ -37,9 +37,11 @@ const char* sensor_map_role_name(Role r) {
 
 bool sensor_map_parse_role(const char* s, Role& r);   // определена ниже
 
+
 void sensor_map_load() {
   s_n = 0;
   Preferences p; p.begin("sens", true);
+  if (!p.isKey("bind")) { p.end(); return; }   // без этого [E] NOT_FOUND в логе
   size_t len = p.getBytesLength("bind");
   if (!len) { p.end(); return; }
   char* buf = (char*)malloc(len + 1);

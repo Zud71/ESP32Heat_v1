@@ -160,12 +160,20 @@ static void ap_start(bool setup_mode) {
     return;
   }
   s_ap_started = millis();
+
+  // softAPIP() уходит в tcpip-поток: только ВНЕ критической секции.
+  char ipbuf[16];
+  ip_str(WiFi.softAPIP(), ipbuf, sizeof(ipbuf));
+
   portENTER_CRITICAL(&n_mux);
   s_st.ap_active = true;
   s_st.ap_setup_mode = setup_mode;
-  ip_str(WiFi.softAPIP(), s_st.ap_ip, sizeof(s_st.ap_ip));
+  strncpy(s_st.ap_ip, ipbuf, sizeof(s_st.ap_ip) - 1);
+  s_st.ap_ip[sizeof(s_st.ap_ip) - 1] = 0;
   strncpy(s_st.ap_ssid, s_ap_ssid, sizeof(s_st.ap_ssid) - 1);
+  s_st.ap_ssid[sizeof(s_st.ap_ssid) - 1] = 0;
   portEXIT_CRITICAL(&n_mux);
+
   mdns_start();
   Serial.printf("[NET] AP поднят: %s  IP 192.168.4.1  (%s)\n",
                 s_ap_ssid, setup_mode ? "режим настройки" : "fallback");
@@ -262,19 +270,27 @@ void net_task(void*) {
 
     if (connected) {
       if (!s_st.sta_connected) {
+        // localIP()/RSSI() берут мьютексы WiFi-драйвера и lwIP.
+        // Под спинлоком с выключенными прерываниями это deadlock -> Interrupt WDT.
+        char ipbuf[16];
+        ip_str(WiFi.localIP(), ipbuf, sizeof(ipbuf));
+
         portENTER_CRITICAL(&n_mux);
         s_st.sta_connected = true;
-        ip_str(WiFi.localIP(), s_st.ip, sizeof(s_st.ip));
+        strncpy(s_st.ip, ipbuf, sizeof(s_st.ip) - 1);
+        s_st.ip[sizeof(s_st.ip) - 1] = 0;
         portEXIT_CRITICAL(&n_mux);
+
         s_backoff = 5000;
         s_lost_since = 0;
         mdns_start();
-        Serial.printf("[NET] STA connected, IP %s\n", s_st.ip);
-        // Закрываем AP и в режиме настройки тоже: сеть задана, точка больше не нужна.
+        Serial.printf("[NET] STA connected, IP %s\n", ipbuf);
+        // Закрываем AP и в режиме настройки: сеть задана, точка больше не нужна.
         if (s_st.ap_active) ap_stop();
       }
+      int8_t rssi = (int8_t)WiFi.RSSI();
       portENTER_CRITICAL(&n_mux);
-      s_st.rssi = (int8_t)WiFi.RSSI();
+      s_st.rssi = rssi;
       portEXIT_CRITICAL(&n_mux);
     } else {
       if (s_st.sta_connected) {
@@ -287,8 +303,9 @@ void net_task(void*) {
         Serial.println("[NET] STA lost");
       }
       if (!s_lost_since) s_lost_since = now;
+      uint32_t lost_s = (now - s_lost_since) / 1000;
       portENTER_CRITICAL(&n_mux);
-      s_st.sta_lost_s = (now - s_lost_since) / 1000;
+      s_st.sta_lost_s = lost_s;
       portEXIT_CRITICAL(&n_mux);
 
       if (s_cfg.ssid[0] && now - s_last_attempt >= s_backoff) {

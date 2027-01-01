@@ -1,5 +1,6 @@
 #include "tasks.h"
 #include "hal.h"
+#include "sensor_map.h"
 #include <Preferences.h>
 #include <esp_task_wdt.h>
 #include "../lib/control_core/core_cfg_map.h"
@@ -64,12 +65,13 @@ void cfg_reconfigure() {
   sc.fail_tries = g_cfg.boiler_fail_tries;
   sc.stuck_ms = g_cfg.stuck_timeout * 1000;
   {
-    Preferences p; p.begin("room", true);
-    sc.room_outlier = p.getFloat("outlier", 3.0f);
+    Preferences p;
+    p.begin("room", true);
+    if (p.isKey("outlier")) sc.room_outlier = p.getFloat("outlier", 3.0f);
     p.end();
     p.begin("sens", true);
-    sc.stale_ha_ms  = p.getUInt("stale_ha", 900) * 1000;
-    sc.stale_out_ms = p.getUInt("stale_out", 3600) * 1000;
+    if (p.isKey("stale_ha"))  sc.stale_ha_ms  = p.getUInt("stale_ha", 900) * 1000;
+    if (p.isKey("stale_out")) sc.stale_out_ms = p.getUInt("stale_out", 3600) * 1000;
     p.end();
   }
   sensors_configure(sc);
@@ -77,6 +79,13 @@ void cfg_reconfigure() {
   DiagCfg dc;
   dc.emf_min = g_cfg.emf_min;
   diag_configure(dc);
+}
+
+
+static void nvs_del(const char* ns, const char* key) {
+  Preferences p; p.begin(ns, false);
+  if (p.isKey(key)) p.remove(key);   // без isKey ядро пишет [E] NOT_FOUND
+  p.end();
 }
 
 void cfg_load() {
@@ -103,18 +112,19 @@ void cfg_load() {
     was_reset = true;
   }
 
-  // Уборка ключей, удалённых из схемы. Только при версионном сбросе,
-  // чтобы не открывать namespace'ы на запись при каждом старте.
-  { Preferences p; p.begin("room", false); p.remove("fb"); p.remove("hyst"); p.end(); }
+  nvs_del("room", "fb");
+  nvs_del("room", "hyst");
   if (was_reset) {
     { Preferences p; p.begin("inner", false); p.clear(); p.end(); }
-    { Preferences p; p.begin("cool", false); p.remove("min_always"); p.end(); }
-    { Preferences p; p.begin("wx", false);
-      p.remove("tau"); p.remove("stale"); p.remove("sp_hyst"); p.end(); }
-    { Preferences p; p.begin("sens", false); p.remove("stale_room"); p.end(); }
-    { Preferences p; p.begin("diag", false);
-      p.remove("v_cl_max"); p.remove("v_open_min");
-      p.remove("cnt_base"); p.remove("cnt_warn_x"); p.end(); }
+    nvs_del("cool", "min_always");
+    nvs_del("wx", "tau");
+    nvs_del("wx", "stale");
+    nvs_del("wx", "sp_hyst");
+    nvs_del("sens", "stale_room");
+    nvs_del("diag", "v_cl_max");
+    nvs_del("diag", "v_open_min");
+    nvs_del("diag", "cnt_base");
+    nvs_del("diag", "cnt_warn_x");
     Serial.println("[CFG] удалённые ключи вычищены из NVS");
   }
 
@@ -123,12 +133,13 @@ void cfg_load() {
   s_ctrl.set_live(heat::F_CONFIG, was_reset);
 }
 
+
 void cfg_save() { cfg_rw(true); }
 void cfg_request_save() { s_cfg_dirty = true; }
 
 void cfg_factory_reset() {
   const char* ns[] = {"ctrl","room","cool","inner","relay","pump","wx","frost",
-                      "sens","cross","flow","diag","sys","res"};
+                      "sens","cross","flow","diag","net","sys","res"};
   for (auto n : ns) { Preferences p; p.begin(n,false); p.clear(); p.end(); }
   g_cfg = heat::Config{};
   cfg_save();
@@ -137,7 +148,8 @@ void cfg_factory_reset() {
   s_ctrl.set_live(heat::F_CONFIG, false);
   res_load();
   s_override = heat::Override{};
-  Serial.println("[CFG] factory reset");
+  sensor_map_clear();
+  Serial.println("[CFG] factory reset (включая настройки сети)");
 }
 
 bool cfg_take_dirty() { bool d = s_cfg_dirty; s_cfg_dirty = false; return d; }
