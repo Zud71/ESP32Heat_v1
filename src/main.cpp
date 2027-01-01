@@ -9,8 +9,10 @@
 #include "ota_mgr.h"
 #include "../lib/control_core/core_cfg_map.h"
 #include "sensor_map.h"
+#include "mqtt_mgr.h"
 
 static TaskHandle_t s_net_handle = nullptr;
+static TaskHandle_t s_mqtt_handle = nullptr;
 
 struct AlarmSt { uint32_t last_faults=0; bool acked=false; uint32_t next_ms=0; uint8_t phase=0; uint32_t ph_ms=0; };
 static AlarmSt& al() { static AlarmSt s; return s; }
@@ -86,6 +88,7 @@ void setup() {
   sensors_init();
   diag_init();
   net_init();
+  mqtt_init();
   http_init();
 
   xTaskCreatePinnedToCore(control_task,   "ctrl",  6144, nullptr, 20, &g_ctrl_handle, 1);
@@ -94,6 +97,7 @@ void setup() {
   xTaskCreatePinnedToCore(diag_task,      "diag",  4096, nullptr, 12, &g_diag_handle, 1);
   xTaskCreatePinnedToCore(storage_sd_task,"sd",    6144, nullptr,  5, &g_sd_handle,   0);
   xTaskCreatePinnedToCore(net_task,       "net",   4096, nullptr,  6, &s_net_handle,  0);
+  xTaskCreatePinnedToCore(mqtt_task, "mqtt", 8192, nullptr, 6, &s_mqtt_handle, 0);
 
   Serial.println("[ESP32Heat] tasks started");
   Serial.println("консоль: help — список команд, log on — включить печать состояния");
@@ -168,6 +172,7 @@ static void console_exec(char* line) {
     Serial.println("  ha list                 — кэш значений из HA");
     Serial.println("  wifi status | wifi <ssid> <pass>");
     Serial.println("  relay pump|gas [ms] | relay off");
+    Serial.println("  mqtt status | on | off | set <host> <port> <user> <pass> [prefix]");
   } else if (strcmp(cmd, "info") == 0) {
     auto s = state_get();
     auto rt = relay_test_state();
@@ -306,7 +311,42 @@ static void console_exec(char* line) {
     const char* err = nullptr;
     if (relay_test_start(t, ms, &err)) Serial.println("OK");
     else Serial.printf("ОТКАЗ %s\n", err);
-  } else {
+  } else if (strcmp(cmd, "mqtt") == 0) {
+    char* sub = strtok(nullptr, " \t");
+    if (!sub || !strcmp(sub, "status")) { mqtt_dump(); return; }
+    if (!strcmp(sub, "discovery")) { mqtt_request_discovery(); Serial.println("OK (этап 3)"); return; }
+    if (!strcmp(sub, "on") || !strcmp(sub, "off")) {
+      MqttCfg c = mqtt_get_cfg();
+      c.enabled = !strcmp(sub, "on");
+      hal_flash_lock(); mqtt_save_cfg(c); hal_flash_unlock();
+      Serial.println(c.enabled ? "OK включен" : "OK выключен");
+      return;
+    }
+    if (!strcmp(sub, "set")) {
+      // mqtt set <host> <port> <user> <pass> [prefix]
+      char* h = strtok(nullptr, " \t");
+      char* p = strtok(nullptr, " \t");
+      char* u = strtok(nullptr, " \t");
+      char* w = strtok(nullptr, " \t");
+      char* pf = strtok(nullptr, " \t");
+      if (!h || !p || !u || !w) {
+        Serial.println("mqtt set <host> <port> <user> <pass> [prefix]");
+        Serial.println("для пустого логина/пароля передать -");
+        return;
+      }
+      MqttCfg c = mqtt_get_cfg();
+      strncpy(c.host, h, sizeof(c.host)-1); c.host[sizeof(c.host)-1]=0;
+      c.port = (uint16_t)strtoul(p, nullptr, 10);
+      if (strcmp(u,"-")) { strncpy(c.user,u,sizeof(c.user)-1); c.user[sizeof(c.user)-1]=0; } else c.user[0]=0;
+      if (strcmp(w,"-")) { strncpy(c.pass,w,sizeof(c.pass)-1); c.pass[sizeof(c.pass)-1]=0; } else c.pass[0]=0;
+      if (pf) { strncpy(c.prefix,pf,sizeof(c.prefix)-1); c.prefix[sizeof(c.prefix)-1]=0; }
+      c.enabled = true;
+      hal_flash_lock(); mqtt_save_cfg(c); hal_flash_unlock();
+      Serial.println("OK, подключаюсь");
+      return;
+    }
+    Serial.println("mqtt status|on|off|set|discovery");}
+    else {
     Serial.println("неизвестная команда, help");
   }
 }
@@ -362,6 +402,17 @@ static void serial_console() {
 void loop() {
   serial_console();
   alarm_tick();
+
+  {
+    heat::ControlCommand cmd;
+    if (mqtt_take_cmd(cmd)) control_enqueue(cmd);
+    uint8_t src;
+    if (mqtt_take_source(src)) {
+      g_cfg.source = (heat::Source)src;
+      cfg_request_save();
+    }
+    if (mqtt_take_ack()) { faults_ack(); alarm_ack(); }
+  }
 
   BtnEvent e = hal_button_poll();
   if (e == BtnEvent::SHORT) {
