@@ -153,6 +153,12 @@ static void on_msg(char* topic, uint8_t* payload, unsigned int len) {
   memcpy(buf, payload, n);
   buf[n] = 0;
 
+  // Мост точно жив, если пришло любое сообщение устройства — независимо от
+  // того, что и в каком формате публикуется в zigbee2mqtt/bridge/state.
+  if (!strncmp(topic, "zigbee2mqtt/", 12) && strcmp(topic, "zigbee2mqtt/bridge/state")) {
+    sensor_map_ha_bridge(true);
+  }
+
   if (!strcmp(topic, "homeassistant/status")) {
     if (!strcmp(buf, "online")) s_disc_pending = true;
     return;
