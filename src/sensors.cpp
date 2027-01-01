@@ -5,6 +5,7 @@
 #include <DallasTemperature.h>
 #include <esp_task_wdt.h>
 #include "../lib/control_core/control_core.h"
+#include "sensor_map.h"
 
 static OneWire ow_b(pins::OW_BOILER), ow_l(pins::OW_LOOP), ow_o(pins::OW_OUT);
 static DallasTemperature dt_b(&ow_b), dt_l(&ow_l), dt_o(&ow_o);
@@ -24,7 +25,6 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static SensorSnapshot s_snap;
 static volatile uint8_t s_gas_toggles = 0; static volatile bool s_gas_last = false;
 static float s_ext_room = 0; static uint32_t s_ext_room_expiry = 0; static bool s_ext_room_set = false;
-static uint8_t s_bind_rom[8] = {0}; static Role s_bind_role = Role::NONE;
 static volatile bool s_rescan_req = false;
 
 void sensors_configure(const SensorsCfg& c) { s_cfg = c; }
@@ -38,9 +38,7 @@ void sensors_set_room_external(float t, uint32_t ttl_s) {
   s_ext_room = t; s_ext_room_set = true; s_ext_room_expiry = millis() + ttl_s * 1000;
   portEXIT_CRITICAL(&s_mux);
 }
-void sensors_bind(Role role, const uint8_t rom[8]) {
-  s_bind_role = role; for (int i=0;i<8;i++) s_bind_rom[i] = rom[i];
-}
+
 
 static bool read_scratchpad(OneWire& ow, const uint8_t* a, float& out, bool& poweron) {
   uint8_t sp[9];
@@ -69,13 +67,21 @@ static bool rom_eq(const uint8_t* a, const uint8_t* b) { for (int i=0;i<8;i++) i
 static void enumerate(Bus& b, Role first, Role second) {
   b.n = 0; b.ow->reset_search();
   uint8_t a[8];
+  Role cand[2] = { first, second };
+  uint8_t ci = 0;
   while (b.n < 4 && b.ow->search(a)) {
     if (OneWire::crc8(a,7) != a[7]) continue;
     Dev& d = b.devs[b.n];
-    if (!rom_eq(d.rom, a)) { d = Dev{}; }   // другой датчик в слоте — чистое состояние
+    if (!rom_eq(d.rom, a)) { d = Dev{}; }
     for (int i=0;i<8;i++) d.rom[i] = a[i];
-    d.role = (b.n == 0) ? first : (b.n == 1 ? second : Role::NONE);
-    if (s_bind_role != Role::NONE && rom_eq(a, s_bind_rom)) d.role = s_bind_role;
+
+    Role br; float bo;
+    if (sensor_map_ow_role(a, br, bo)) {
+      d.role = br;                       // явная привязка по ROM
+    } else {
+      while (ci < 2 && sensor_map_role_is_ha(cand[ci])) ci++;
+      d.role = (ci < 2) ? cand[ci++] : Role::NONE;
+    }
     set_12bit(*b.ow, d.rom);
     b.n++;
   }
@@ -104,7 +110,7 @@ static Dev* find_role(Role r) {
 
 void sensors_task(void*) {
   esp_task_wdt_add(nullptr);
-  uint32_t req_ms = millis() - s_cfg.period_ms;   // первая конверсия сразу, не через 5 с
+  uint32_t req_ms = millis() - s_cfg.period_ms;
   bool waiting = false;
   static uint32_t last_recovery_ms = 0;
   static uint32_t last_rescan_ms = 0;
@@ -123,7 +129,6 @@ void sensors_task(void*) {
 
     if (s_rescan_req) { s_rescan_req = false; last_rescan_ms = now; sensors_init(); }
 
-    // Hot-plug / отвал датчика котла: роль не найдена — перечисляем раз в 30 с.
     if (!waiting && find_role(Role::BOILER) == nullptr && (now - last_rescan_ms) >= RESCAN_MS) {
       last_rescan_ms = now;
       sensors_init();
@@ -174,7 +179,6 @@ void sensors_task(void*) {
 
       if (need_recovery) {
         last_recovery_ms = now;
-        // PNP: HIGH = питание снято, LOW = подано.
         digitalWrite(pins::OW_PWR_EN, HIGH); vTaskDelay(pdMS_TO_TICKS(300));
         digitalWrite(pins::OW_PWR_EN, LOW);  vTaskDelay(pdMS_TO_TICKS(200));
         sensors_init();
@@ -182,7 +186,10 @@ void sensors_task(void*) {
 
       auto fill = [&](Role r, float& dst, bool& vflag) {
         Dev* d = find_role(r);
-        if (d && d->valid && now - d->last_ok_ms <= stale) { dst = d->value; vflag = true; }
+        if (d && d->valid && now - d->last_ok_ms <= stale) {
+          dst = d->value + sensor_map_ow_offset(r);
+          vflag = true;
+        }
       };
       fill(Role::BOILER, s.t_boiler, s.boiler_valid);
       fill(Role::SUPPLY, s.t_supply, s.supply_valid);
@@ -190,12 +197,22 @@ void sensors_task(void*) {
       fill(Role::OUTDOOR, s.t_out, s.out_valid);
       fill(Role::ROOM,   s.t_room,   s.room_valid);
 
+      // Источник HA per-role. Если данные устарели — роль остаётся невалидной,
+      // локальным датчиком молча не подменяем: работает штатный fallback.
+      float hv;
+      if (sensor_map_room(hv, now, s_cfg.room_outlier, s_cfg.stale_ha_ms)) {
+        s.t_room = hv; s.room_valid = true; s.room_age_ms = 0;
+      }
+      if (sensor_map_outdoor(hv, now, s_cfg.stale_out_ms)) {
+        s.t_out = hv; s.out_valid = true;
+      }
+
       Dev* db = find_role(Role::BOILER);
       if (db) {
         s.boiler_failed = db->failed; s.boiler_errors = db->err;
         s.boiler_age_ms = db->last_ok_ms ? now - db->last_ok_ms : now;
       } else {
-        s.boiler_failed = true;   // датчик котла отсутствует — это авария, а не тишина
+        s.boiler_failed = true;
       }
       portENTER_CRITICAL(&s_mux);
       bool ext_ok = s_ext_room_set && (int32_t)(now - s_ext_room_expiry) < 0;
@@ -210,3 +227,5 @@ void sensors_task(void*) {
     vTaskDelay(pdMS_TO_TICKS(50));
   }
 }
+
+

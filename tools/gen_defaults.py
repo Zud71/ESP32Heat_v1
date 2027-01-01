@@ -41,7 +41,7 @@ MAP = {
 
 # Ключи этапов P1+ — присутствуют в схеме, но пока не в Config.
 DEFERRED = {
-    "cfg.version", "room.agg", "room.outlier", "room.quorum",
+    "cfg.version", "room.outlier",
     "cool.return_warn_en", "cool.return_warn",
     "night.enabled", "night.start", "night.end", "night.delta",
     "sensor.stale_ble", "sensor.stale_ha", "sensor.stale_out",

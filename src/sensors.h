@@ -9,9 +9,11 @@ struct SensorsCfg {
   uint32_t retry = 3;
   uint32_t fail_tries = 3;
   uint32_t stuck_ms = 1800000;
+  float room_outlier = 3.0f;      // отбраковка отклонения от медианы, K
+  uint32_t stale_ha_ms = 900000;  // устаревание значения из HA
+  uint32_t stale_out_ms = 3600000;
 };
 
-// NAN = значения нет. 0.0 — валидная температура, как признак отказа не используется.
 struct SensorSnapshot {
   float t_boiler=NAN, t_supply=NAN, t_return=NAN, t_out=NAN, t_room=NAN;
   bool boiler_valid=false, supply_valid=false, return_valid=false, out_valid=false, room_valid=false;
@@ -26,5 +28,4 @@ void sensors_task(void*);
 SensorSnapshot sensors_get();
 void sensors_set_room_external(float t, uint32_t ttl_s);
 void sensors_notify_gas(bool on);
-void sensors_bind(Role role, const uint8_t rom[8]);
-void sensors_request_rescan();   // перечисление по требованию (Serial: ow rescan)
+void sensors_request_rescan();

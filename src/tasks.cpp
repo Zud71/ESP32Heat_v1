@@ -63,6 +63,15 @@ void cfg_reconfigure() {
   sc.retry = g_cfg.ow_retry;
   sc.fail_tries = g_cfg.boiler_fail_tries;
   sc.stuck_ms = g_cfg.stuck_timeout * 1000;
+  {
+    Preferences p; p.begin("room", true);
+    sc.room_outlier = p.getFloat("outlier", 3.0f);
+    p.end();
+    p.begin("sens", true);
+    sc.stale_ha_ms  = p.getUInt("stale_ha", 900) * 1000;
+    sc.stale_out_ms = p.getUInt("stale_out", 3600) * 1000;
+    p.end();
+  }
   sensors_configure(sc);
 
   DiagCfg dc;

@@ -8,6 +8,7 @@
 #include "http_server.h"
 #include "ota_mgr.h"
 #include "../lib/control_core/core_cfg_map.h"
+#include "sensor_map.h"
 
 static TaskHandle_t s_net_handle = nullptr;
 
@@ -80,6 +81,7 @@ void setup() {
   storage_sd_configure(sc);
   storage_sd_init();
 
+  sensor_map_load();
   sensors_init();
   diag_init();
   net_init();
@@ -186,7 +188,51 @@ static void console_exec(char* line) {
     const char* err = nullptr;
     if (relay_test_start(t, ms, &err)) Serial.println("OK");
     else Serial.printf("ОТКАЗ %s\n", err);
-  } else {
+  } else if (strcmp(cmd, "bind") == 0) {
+    char* sub = strtok(nullptr, " \t");
+    if (!sub) { Serial.println("bind list|ha|add|del|clear"); return; }
+    if (!strcmp(sub, "list")) { sensor_map_dump(); return; }
+    if (!strcmp(sub, "ha"))   { sensor_map_dump_ha(); return; }
+    if (!strcmp(sub, "clear")){ sensor_map_clear(); sensors_request_rescan(); Serial.println("OK"); return; }
+    if (!strcmp(sub, "del")) {
+      char* a = strtok(nullptr, " \t");
+      if (!a) { Serial.println("bind del <idx>"); return; }
+      Serial.println(sensor_map_del((uint8_t)strtoul(a,nullptr,10)) ? "OK" : "E_IDX");
+      sensors_request_rescan();
+      return;
+    }
+    if (!strcmp(sub, "add")) {
+      char* rs = strtok(nullptr, " \t");
+      char* ss = strtok(nullptr, " \t");
+      char* id = strtok(nullptr, " \t");
+      char* os = strtok(nullptr, " \t");
+      if (!rs || !ss || !id) { Serial.println("bind add <ROLE> OW|HA <ROM|topic> [offset]"); return; }
+      Role r; 
+      if (!sensor_map_parse_role(rs, r)) { Serial.println("E_ROLE"); return; }
+      float off = os ? strtof(os, nullptr) : 0.0f;
+      const char* err = nullptr;
+      bool ok;
+      if (!strcmp(ss, "OW")) {
+        uint64_t v = strtoull(id, nullptr, 16);
+        uint8_t rom[8];
+        for (int i = 7; i >= 0; i--) { rom[i] = (uint8_t)(v & 0xFF); v >>= 8; }
+        ok = sensor_map_add(r, SrcKind::OW, rom, nullptr, off, &err);
+      } else if (!strcmp(ss, "HA")) {
+        ok = sensor_map_add(r, SrcKind::HA, nullptr, id, off, &err);
+      } else { Serial.println("E_SOURCE"); return; }
+      Serial.println(ok ? "OK" : err);
+      sensors_request_rescan();
+      return;
+    }
+    Serial.println("bind list|ha|add|del|clear");
+  } else if (strcmp(cmd, "ha") == 0) {
+    // Отладочная инъекция значения без брокера: ha <topic> <value>
+    char* t = strtok(nullptr, " \t");
+    char* v = strtok(nullptr, " \t");
+    if (!t || !v) { Serial.println("ha <topic> <value>"); return; }
+    sensor_map_ha_set(t, strtof(v, nullptr));
+    Serial.println("OK");}
+    else {
     Serial.println("неизвестная команда, help");
   }
 }
